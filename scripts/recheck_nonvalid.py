@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS superseded_listings (
 )"""
 
 
-def recheck(db_file, manifest, day, timeout_per_complex=45):
+def recheck(db_file, manifest, day, timeout_per_complex=90):
     db_file = Path(db_file)
     with sqlite3.connect(db_file) as db:
         bad = [str(r[0]) for r in db.execute(

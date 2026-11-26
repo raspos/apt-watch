@@ -17,14 +17,18 @@ COMPLEX_URL = 'https://fin.land.naver.com/complexes/{complex_no}'
 
 def _rendered_articles_with_fallback(page):
     """Return one record per exact /articles/<number> link in rendered cards with dong and sub-item price fallback."""
-    return page.locator('li[class*="ArticleCard-module"]').evaluate_all(r"""
+    # Naver's CSS-module class names change (ArticleCard-module -> _4rknnG_item on 2026-11-26), so cards are found
+    # by structure: a list item holding an /articles/ link whose text carries an exclusive area ("전용").
+    # Ad / other-complex carousels have no "전용" text and are skipped.
+    return page.locator('li:has(a[href^="/articles/"])').evaluate_all(r"""
     (cards) => {
       const result = [];
       const seen = new Set();
       for (const card of cards) {
         const header = card.innerText || '';
+        if (!/전용\s*[0-9.]+/.test(header)) continue;
         const area = header.match(/전용\s*([0-9.]+)/);
-        const supply = header.match(/([0-9.]+)\s*㎡\s*\(전용/);
+        const supply = header.match(/([0-9.]+)[A-Za-z]*\s*㎡\s*\(전용/);
         const floor = header.match(/(저|중|고|[0-9]+)\/([0-9]+)층/);
         const direction = header.match(/(남동향|남서향|북동향|북서향|남향|북향|동향|서향)/);
         const buildingMatch = header.match(/\n\s*([^\n]+?\s+[0-9]+동)\s*\n/) || header.match(/([0-9]+동)/);
@@ -106,8 +110,9 @@ def collect(page, target):
                 raise e_tab
 
         # Wait for article links to render if listings exist
+        # (an ad / nearby-listing carousel also holds /articles/ links and renders first, so wait for a real card)
         try:
-            page.locator('a[href^="/articles/"]').first.wait_for(timeout=5000)
+            page.locator('li:has(a[href^="/articles/"])', has_text=re.compile(r'전용\s*[0-9.]+')).first.wait_for(timeout=10000)
         except Exception:
             pass
 
