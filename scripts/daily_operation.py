@@ -335,6 +335,15 @@ def run_daily_operation(day=None, manifest_path=None, resume=True, timeout=10800
             commit_msg = f"data: daily update {target_day}"
             subprocess.run(['git', 'commit', '-m', commit_msg], cwd=str(ROOT), capture_output=True, text=True)
             push_res = subprocess.run(['git', 'push', 'origin', 'main'], cwd=str(ROOT), capture_output=True, text=True)
+            if push_res.returncode != 0 and 'fetch first' in (push_res.stderr or ''):
+                # Another session pushed (e.g. a site copy edit): replay today's commit on top and push once more.
+                pull_res = subprocess.run(['git', 'pull', '--rebase', '--autostash', 'origin', 'main'],
+                                          cwd=str(ROOT), capture_output=True, text=True)
+                print(f"Remote had newer commits; pull --rebase exit {pull_res.returncode}")
+                if pull_res.returncode == 0:
+                    push_res = subprocess.run(['git', 'push', 'origin', 'main'], cwd=str(ROOT), capture_output=True, text=True)
+                else:
+                    subprocess.run(['git', 'rebase', '--abort'], cwd=str(ROOT), capture_output=True, text=True)
             if push_res.returncode == 0:
                 print(f"Successfully pushed daily update ({target_day}) to GitHub origin main.")
             else:
