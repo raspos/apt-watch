@@ -61091,7 +61091,8 @@
         "type": "FIXED_SAMPLE_PANEL",
         "label": "B계열: 동일 표본 가격괴리 변화"
       }
-    ]
+    ],
+    "observationNote": "09:15~10:00 지연 수집"
   },
   "dataChangeLog": [
     {
