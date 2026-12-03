@@ -18,7 +18,7 @@ import urllib.request
 from datetime import datetime
 from pathlib import Path
 
-PROJECT = Path(r"C:\Users\kimwo\OneDrive\문서\New project\apt-watch")
+PROJECT = Path(r"C:\Users\kimwo\OneDrive\바탕 화면\_Projects\apt-watch")
 HERE = Path.home() / '.apt-watch'   # outside AppData: packaged apps redirect AppData writes
 LOG = HERE / 'heartbeat.log'
 FILE_WAIT_S = 15 * 60
