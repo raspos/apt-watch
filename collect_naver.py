@@ -73,6 +73,26 @@ def _rendered_articles_with_fallback(page):
 
 ZERO_CONFIRMED = 'ZERO_CONFIRMED: empty-state message on page'
 BLOCK_BACKOFF_SEC = (60, 180, 300)   # waits after a Naver 403/429 before retrying the same complex
+COMPLEX_BUDGET_SEC = 300  # per attempt; explicit 403/429 backoffs remain outside this budget
+
+
+def expand_listing_groups(page, deadline):
+    buttons = page.locator('button[class*="button-expand"]').all()
+    print(f'{now()} expanding {len(buttons)} listing groups', flush=True)
+    for index, button in enumerate(buttons, 1):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError('complex time budget exhausted while expanding listing groups')
+        try:
+            button.click(timeout=max(1, min(5000, int(remaining * 1000))))
+            page.wait_for_timeout(120)
+        except Exception:
+            if time.monotonic() >= deadline:
+                raise TimeoutError('complex time budget exhausted while expanding listing groups')
+        if index % 10 == 0:
+            print(f'{now()} expanded group attempts {index}/{len(buttons)}', flush=True)
+    if time.monotonic() >= deadline:
+        raise TimeoutError('complex time budget exhausted while expanding listing groups')
 
 
 def _empty_state(body_txt):
@@ -80,6 +100,7 @@ def _empty_state(body_txt):
 
 
 def collect(page, target):
+    deadline = time.monotonic() + COMPLEX_BUDGET_SEC
     blocked = []
     def observe(response):
         if response.status in (403, 429) and response.url.startswith(
@@ -130,13 +151,7 @@ def collect(page, target):
                 expected = int(m.group())
 
         # Expand all listing groups
-        expand_buttons = page.locator('button[class*="button-expand"]').all()
-        for btn in expand_buttons:
-            try:
-                btn.click()
-                page.wait_for_timeout(120)
-            except Exception:
-                pass
+        expand_listing_groups(page, deadline)
 
         raw = _rendered_articles_with_fallback(page)
         cards = page.locator('li[class*="ArticleCard-module"]')

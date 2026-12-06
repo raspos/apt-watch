@@ -49,3 +49,8 @@ The launcher records the actual child code but returns Scheduler success for a c
 quality hold (child 1) or a rejected overlapping run (child 4). These outcomes must not
 trigger Scheduler's three whole-pipeline retries. Infrastructure failures retain their
 nonzero status and the existing restart policy.
+
+Each collection attempt budgets five minutes for page loading and group expansion;
+individual expansion clicks wait at most five seconds, with progress logged every ten
+buttons. Exhausting the budget fails the attempt rather than accepting a truncated result.
+The existing 403/429 backoff schedule is preserved outside this per-attempt budget.
