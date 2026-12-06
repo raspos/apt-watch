@@ -223,10 +223,10 @@ def evaluate_gate(site, hold, min_rate=0.95):
     horizons = set(overall_changes)
     for node in districts.values():
         horizons.update((node.get('changes') or {}).keys())
-    for h in horizons:
+    for h in sorted(horizons):
         ch = overall_changes.get(h) or {}
         ref = (ch or {}).get('referenceDay')
-        district_value = any((node.get('changes') or {}).get(h, {}).get('deltaPctPoint') is not None
+        district_value = any(((node.get('changes') or {}).get(h) or {}).get('deltaPctPoint') is not None
                              for node in districts.values())
         if ch.get('deltaPctPoint') is None and not district_value:
             continue
