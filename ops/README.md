@@ -44,3 +44,8 @@ an explicit user restart, which Windows event 1074 confirmed caused the 2026-12-
 Recovered partial days are also excluded from public asking-price transitions and series:
 days must meet the existing 95% VALID-panel gate, and only their VALID complexes are used.
 The raw batches and listings remain in SQLite for audit and later inspection.
+
+The launcher records the actual child code but returns Scheduler success for a completed
+quality hold (child 1) or a rejected overlapping run (child 4). These outcomes must not
+trigger Scheduler's three whole-pipeline retries. Infrastructure failures retain their
+nonzero status and the existing restart policy.

@@ -110,6 +110,12 @@ def keep_awake(on):
         hb(f'keep_awake failed: {type(e).__name__}: {e}')
 
 
+def task_exit_code(child_code):
+    # A quality hold (1) or rejected duplicate (4) is a completed decision, not
+    # an infrastructure failure warranting Scheduler's whole-pipeline restart.
+    return 0 if child_code in (1, 4) else child_code
+
+
 def main():
     argv = sys.argv[1:]
     check_only = '--check-only' in argv
@@ -143,11 +149,15 @@ def main():
                 hb(f'exit reconciliation code={result.returncode}')
     finally:
         keep_awake(False)
-    if code == 0:
+    if code == 4:
+        notify('APT WATCH 기존 작업 실행 중', '중복 수집은 시작하지 않았습니다. 기존 작업의 실행 요약을 확인하세요.', stay=True)
+    elif code == 0:
         notify('APT WATCH 작업 끝', '수집·검증 작업이 끝났습니다. 공표 여부는 실행 요약에서 확인하세요.')
     else:
         notify('APT WATCH 수집 끝 (확인 필요)', f'수집은 끝났지만 공표되지 않았습니다(코드 {code}). PC는 꺼도 됩니다.')
-    return code
+    scheduled_code = task_exit_code(code)
+    hb(f'scheduler exit code {scheduled_code}; child outcome code {code} retained in summary')
+    return scheduled_code
 
 
 if __name__ == '__main__':
