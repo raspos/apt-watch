@@ -274,10 +274,13 @@ def market_window(db, targets, end, days, coverage, trades, require_mature=True)
     start=end-timedelta(days=days-1)
     # A constant set of complexes and complete listing counts every day.
     inventories=[]
+    eligible_days = quality_eligible(db)
     for offset in range(days):
         when=(start+timedelta(days=offset)).isoformat()
         roster={c for c, in db.execute('SELECT complex FROM listing_roster WHERE day=?',(when,))}
         complete={c for c, in db.execute('SELECT complex FROM batches WHERE day=? AND success=1',(when,))}
+        if eligible_days is not None:
+            complete &= eligible_days.get(when, set())
         if not targets.keys() <= roster & complete:
             return wrap(absorption(0,[],days,False))
         inventories.append(sum(n for c,n in db.execute(
@@ -468,6 +471,8 @@ def build_market(db, history, day, districts, coverage, trades, observed, vintag
             'SELECT day,district,payload FROM market_daily m WHERE captured=('
             'SELECT MAX(captured) FROM market_daily WHERE day=m.day AND district=m.district) '
             'AND day<=? ORDER BY day, district',(day,)):
+        if eligible_days is not None and date_key not in eligible_days:
+            continue
         point=json.loads(payload)
         val = point.get('actual90d', {}).get('percent') if point.get('actual90d') else point.get('percent')
         if val is None and point.get('longTerm180d'):

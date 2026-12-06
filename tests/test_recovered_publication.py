@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 from apt_watch import events
-from market_metrics import complete_complexes, quality_eligible
+from market_metrics import complete_complexes, quality_eligible, market_window
 
 
 class RecoveredPublicationTest(unittest.TestCase):
@@ -30,5 +30,17 @@ class RecoveredPublicationTest(unittest.TestCase):
         current = next(e for e in public_events if e['day'] == '2026-12-07')
         self.assertEqual(current['before'], 100)
         self.assertEqual(complete_complexes(db, '2026-12-07', 1), set())
+        db.execute('CREATE TABLE listing_roster(day,complex)')
+        for day in ('2026-12-06', '2026-12-07'):
+            db.execute('INSERT INTO listing_roster VALUES (?,?)', (day, ids[0]))
+        targets = {ids[0]: {'tradeCrosswalkVerified': True,
+                            'tradeComplex': ['11110', 'D', '1', 'C']}}
+        coverage = {('11110', '202612'): ('2026-12-07', 1)}
+        # A complete single-complex district cannot make a globally failed day
+        # look like a valid inventory denominator for transaction vitality.
+        held = market_window(db, targets, '2026-12-06', 1, coverage, [], require_mature=False)
+        valid = market_window(db, targets, '2026-12-07', 1, coverage, [], require_mature=False)
+        self.assertIsNone(held['percent'])
+        self.assertEqual(valid['percent'], 0)
         self.assertEqual(db.execute("SELECT COUNT(*) FROM listings WHERE day='2026-12-06'").fetchone()[0], 44)
         db.close()
