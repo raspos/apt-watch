@@ -2,6 +2,7 @@ import json
 import sqlite3
 import sys
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -116,6 +117,30 @@ class StabilityGuardTest(unittest.TestCase):
 
 
 class PublicationGateTest(unittest.TestCase):
+    def test_failed_reference_holds_district_even_if_seoul_change_is_already_empty(self):
+        site = self._ledger_site('2026-12-07')
+        site['negoIndex'].update(currentNegoLevel=3.2, decomposition={'contribAskPctPoint': 9},
+                                 seriesB_FixedSamplePanel=[{'percent': 9}], changes={
+            '1d': {'deltaPctPoint': None, 'referenceDay': '2026-12-06', 'referenceTradeLevelFirstSeenVerified': True},
+            '7d': {'deltaPctPoint': 0.3, 'referenceDay': '2026-11-30', 'referenceTradeLevelFirstSeenVerified': True}})
+        district = {'percent': 4.3, 'changes': {'1d': {'deltaPctPoint': 0.8}, '7d': {'deltaPctPoint': 0.5}},
+                    'decomposition': {'contribAskPctPoint': 0.8}}
+        site['market']['spreadDynamics']['districts'] = {'11110': district}
+        with patch.object(aph, '_quality', side_effect=lambda day, planned: {
+                'valid': 44 if day == '2026-12-06' else 110, 'planned': planned,
+                'rate': 0.4 if day == '2026-12-06' else 1.0}):
+            level, reasons = aph.evaluate_gate(site, {'holdDays': []})
+        self.assertEqual(level, [])
+        self.assertEqual(set(reasons), {'1d'})
+        aph.hold_changes_only(site, set(reasons), reasons)
+        self.assertIsNone(district['changes']['1d']['deltaPctPoint'])
+        self.assertEqual(district['changes']['7d']['deltaPctPoint'], 0.5)
+        self.assertEqual(district['percent'], 4.3)
+        self.assertEqual(site['negoIndex']['currentNegoLevel'], 3.2)
+        self.assertEqual(site['negoIndex']['seriesB_FixedSamplePanel'], [])
+        self.assertEqual(site['negoIndex']['decomposition']['status'], aph.HELD_CODE)
+        self.assertEqual(district['decomposition']['status'], aph.HELD_CODE)
+
     def test_published_site_exposes_no_numbers_for_held_day(self):
         site = json.loads((ROOT / 'site' / 'data.json').read_text(encoding='utf-8'))
         hold = aph.load_holds()

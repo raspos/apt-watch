@@ -130,7 +130,7 @@ def main():
         hb('check-only: done')
         return 0
     keep_awake(True)
-    notify('APT WATCH 수집 중', '끝날 때까지(약 1.5~2시간) PC를 끄거나 다시 시작하지 마세요. 충전기와 화면 열어 두기.', stay=True)
+    notify('APT WATCH 수집 중', '완료 알림 전에는 PC를 끄거나 다시 시작하지 마세요. 수집·검증 진행은 실행 로그에서 확인할 수 있습니다. 충전기를 연결해 두세요.', stay=True)
     cmd = [sys.executable, '-u', str(PROJECT / 'scripts' / 'run_daily_unattended.py')] + passthru
     hb('running ' + ' '.join(cmd[1:]))
     try:
@@ -153,8 +153,10 @@ def main():
         notify('APT WATCH 기존 작업 실행 중', '중복 수집은 시작하지 않았습니다. 기존 작업의 실행 요약을 확인하세요.', stay=True)
     elif code == 0:
         notify('APT WATCH 작업 끝', '수집·검증 작업이 끝났습니다. 공표 여부는 실행 요약에서 확인하세요.')
+    elif code == 1:
+        notify('APT WATCH 공표 보류', '수집 품질 기준을 충족하지 못해 새 자료를 공표하지 않았습니다. 실행 요약을 확인하세요.')
     else:
-        notify('APT WATCH 수집 끝 (확인 필요)', f'수집은 끝났지만 공표되지 않았습니다(코드 {code}). PC는 꺼도 됩니다.')
+        notify('APT WATCH 작업 오류', f'작업 오류(코드 {code})가 발생했습니다. 자동 재시도가 예정될 수 있으니 실행 로그를 확인하세요.')
     scheduled_code = task_exit_code(code)
     hb(f'scheduler exit code {scheduled_code}; child outcome code {code} retained in summary')
     return scheduled_code

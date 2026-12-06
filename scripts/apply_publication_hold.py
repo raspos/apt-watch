@@ -218,9 +218,17 @@ def evaluate_gate(site, hold, min_rate=0.95):
         level.append(f'{day} trade benchmark is not the verified point-in-time ledger '
                      f'(per-trade first-seen / evidence / 25-district completeness)')
     min_ref = hold.get('minReferenceDay')
-    for h, ch in ((site.get('negoIndex') or {}).get('changes') or {}).items():
+    overall_changes = (site.get('negoIndex') or {}).get('changes') or {}
+    districts = ((site.get('market') or {}).get('spreadDynamics') or {}).get('districts') or {}
+    horizons = set(overall_changes)
+    for node in districts.values():
+        horizons.update((node.get('changes') or {}).keys())
+    for h in horizons:
+        ch = overall_changes.get(h) or {}
         ref = (ch or {}).get('referenceDay')
-        if ch is None or ch.get('deltaPctPoint') is None:
+        district_value = any((node.get('changes') or {}).get(h, {}).get('deltaPctPoint') is not None
+                             for node in districts.values())
+        if ch.get('deltaPctPoint') is None and not district_value:
             continue
         if not ref:
             changes[h] = 'no reference day recorded'
@@ -262,6 +270,9 @@ def hold_changes_only(site, horizons, reasons):
     containers = [(site.get('negoIndex') or {}).get('changes'),
                   ((site.get('market') or {}).get('spreadDynamics') or {}).get('seoulOverall', {}).get('changes'),
                   ((site.get('market') or {}).get('pressure') or {}).get('spreadDynamics', {}).get('changes')]
+    sd = (site.get('market') or {}).get('spreadDynamics') or {}
+    districts = sd.get('districts') or {}
+    containers.extend(node.get('changes') for node in districts.values())
     for c in containers:
         if isinstance(c, dict):
             for h in horizons:
@@ -271,6 +282,14 @@ def hold_changes_only(site, horizons, reasons):
     if '1d' in horizons:
         so['decomposition'] = {'status': HELD_CODE, 'reason': HELD_STATUS}
         so['seriesB_FixedSamplePanel'] = []
+        n = site.get('negoIndex') or {}
+        n['decomposition'] = {'status': HELD_CODE, 'reason': HELD_STATUS}
+        n['seriesB_FixedSamplePanel'] = []
+        psd = ((site.get('market') or {}).get('pressure') or {}).get('spreadDynamics')
+        if isinstance(psd, dict):
+            psd['decomposition'] = {'status': HELD_CODE, 'reason': HELD_STATUS}
+        for node in districts.values():
+            node['decomposition'] = {'status': HELD_CODE, 'reason': HELD_STATUS}
     log = site.setdefault('dataChangeLog', [])
     entry_id = f"CHANGE-HOLD-{(site.get('negoIndex') or {}).get('asOf')}-{','.join(sorted(horizons))}"
     log[:] = [e for e in log if e.get('id') != entry_id]   # one entry per day/horizon set, latest reason
