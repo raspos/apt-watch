@@ -78,15 +78,18 @@ COMPLEX_BUDGET_SEC = 300  # per attempt; explicit 403/429 backoffs remain outsid
 
 def expand_listing_groups(page, deadline):
     timeout_message = 'Timeout: complex time budget exhausted while expanding listing groups'
-    buttons = page.locator('button[class*="button-expand"]').all()
+    # Locator.all() returns live nth() locators. As expanded buttons disappear,
+    # their indices shift, so later clicks can skip groups or wait on missing nodes.
+    buttons = page.locator('button[class*="button-expand"]').element_handles()
     print(f'{now()} expanding {len(buttons)} listing groups', flush=True)
     for index, button in enumerate(buttons, 1):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError(timeout_message)
         try:
-            button.click(timeout=max(1, min(5000, int(remaining * 1000))))
-            page.wait_for_timeout(120)
+            if button.is_visible() and button.is_enabled():
+                button.click(timeout=max(1, min(5000, int(remaining * 1000))))
+                page.wait_for_timeout(120)
         except Exception:
             if time.monotonic() >= deadline:
                 raise TimeoutError(timeout_message)

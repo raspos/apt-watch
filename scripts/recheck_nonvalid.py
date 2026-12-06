@@ -26,12 +26,20 @@ CREATE TABLE IF NOT EXISTS superseded_listings (
 )"""
 
 
+def recheck_targets(db, manifest, day):
+    bad = {str(r[0]) for r in db.execute(
+        "SELECT complex FROM observation_quality WHERE day=? AND status IN ('SUSPECT','INVALID')", (day,))}
+    observed = {str(cx): ok for cx, ok in db.execute('SELECT complex,success FROM batches WHERE day=?', (day,))}
+    bad.update(cx for cx, ok in observed.items() if not ok)
+    bad.update(str(c['complex']) for c in manifest if str(c['complex']) not in observed)
+    targets = [c for c in manifest if str(c['complex']) in set(bad)]
+    return targets
+
+
 def recheck(db_file, manifest, day, timeout_per_complex=90):
     db_file = Path(db_file)
     with sqlite3.connect(db_file) as db:
-        bad = [str(r[0]) for r in db.execute(
-            "SELECT complex FROM observation_quality WHERE day=? AND status IN ('SUSPECT','INVALID')", (day,))]
-    targets = [c for c in manifest if str(c['complex']) in set(bad)]
+        targets = recheck_targets(db, manifest, day)
     if not targets:
         return {'rechecked': 0, 'accepted': [], 'rejected': {}}
     stamp = datetime.now().strftime('%H%M%S')

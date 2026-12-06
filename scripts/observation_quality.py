@@ -141,8 +141,10 @@ def assess_day(db, day, manifest=None):
     man = {str(m['complex']): m for m in (manifest or [])}
     now = _now()
     out = []
+    seen = set()
     for cx, ok in db.execute("SELECT complex, success FROM batches WHERE day=?", (day,)).fetchall():
         cx = str(cx)
+        seen.add(cx)
         if not ok:
             out.append((day, cx, 'FAILED', 'INVALID', 'collector reported failure', 0, None, None, None, None, 'batches.success=0', now))
             continue
@@ -152,6 +154,9 @@ def assess_day(db, day, manifest=None):
         ov, cr, mr = cmpv if cmpv else (None, None, None)
         n = db.execute("SELECT COUNT(*) FROM listings WHERE day=? AND complex=?", (day, cx)).fetchone()[0]
         out.append((day, cx, kind, status, reason, n, ref_n, ov, cr, mr, basis, now))
+    for cx in sorted(set(man) - seen):
+        out.append((day, cx, 'NOT_ATTEMPTED', 'INVALID', 'planned complex has no batch',
+                    0, None, None, None, None, 'manifest', now))
     db.executemany("INSERT OR REPLACE INTO observation_quality VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", out)
     db.commit()
     return quality_summary(db, day)

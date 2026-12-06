@@ -6,9 +6,22 @@ from pathlib import Path
 
 from apt_watch import events
 from market_metrics import complete_complexes, quality_eligible, market_window
+from scripts.recheck_nonvalid import recheck_targets
 
 
 class RecoveredPublicationTest(unittest.TestCase):
+    def test_retry_includes_unattempted_and_failed_targets_but_preserves_valid_ones(self):
+        db = sqlite3.connect(':memory:')
+        db.executescript('CREATE TABLE batches(day,complex,success); '
+                         'CREATE TABLE observation_quality(day,complex,status);')
+        day = '2026-12-07'
+        db.executemany('INSERT INTO batches VALUES (?,?,?)', [(day, 'v', 1), (day, 'f', 0), (day, 's', 1)])
+        db.executemany('INSERT INTO observation_quality VALUES (?,?,?)', [(day, 'v', 'VALID'), (day, 's', 'SUSPECT')])
+        manifest = [{'complex': cx} for cx in ('v', 'f', 's', 'missing')]
+        self.assertEqual([c['complex'] for c in recheck_targets(db, manifest, day)], ['f', 's', 'missing'])
+        self.assertEqual(db.execute('SELECT COUNT(*) FROM batches').fetchone()[0], 3)
+        db.close()
+
     def test_successful_partial_day_is_excluded_and_raw_rows_survive(self):
         db = sqlite3.connect(':memory:')
         db.executescript('CREATE TABLE batches(day,complex,observed,success); '

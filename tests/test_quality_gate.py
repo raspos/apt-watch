@@ -27,6 +27,18 @@ def add(db, day, cx, ids_prices, ok=1, name='A단지'):
 
 
 class QualityJudgeTest(unittest.TestCase):
+    def test_missing_planned_complex_is_invalid_without_fabricating_a_batch(self):
+        db = make_db()
+        add(db, '2026-12-07', 'one', [('a', 100000)])
+        result = oq.assess_day(db, '2026-12-07', [{'complex': 'one'}, {'complex': 'missing'}])
+        self.assertEqual(result['planned'], 2)
+        self.assertEqual(result['valid'], 1)
+        self.assertEqual(result['invalid'], 1)
+        self.assertEqual(db.execute("SELECT kind,status FROM observation_quality WHERE complex='missing'").fetchone(),
+                         ('NOT_ATTEMPTED', 'INVALID'))
+        self.assertEqual(db.execute('SELECT COUNT(*) FROM batches').fetchone()[0], 1)
+        db.close()
+
 
     def test_small_reference_dropping_to_zero_is_suspect(self):
         db = make_db()
