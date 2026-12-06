@@ -54,3 +54,7 @@ Each collection attempt budgets five minutes for page loading and group expansio
 individual expansion clicks wait at most five seconds, with progress logged every ten
 buttons. Exhausting the budget fails the attempt rather than accepting a truncated result.
 The existing 403/429 backoff schedule is preserved outside this per-attempt budget.
+
+Article readiness waits up to sixty seconds within that same attempt budget. A temporary
+`매물 0개 / 로딩중` placeholder is not a confirmed empty result; incomplete sale cards
+also fail the attempt rather than being labeled as zero sale listings.

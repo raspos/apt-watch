@@ -5,6 +5,26 @@ import collect_naver as collector
 
 
 class ExpansionBudgetTest(unittest.TestCase):
+    def test_loading_zero_placeholder_is_not_an_empty_result(self):
+        self.assertFalse(collector._empty_state('매물 0개\n도움말 보기\n로딩중'))
+        self.assertFalse(collector._empty_state('매물 0개'))
+        self.assertTrue(collector._empty_state('등록된 매물이 없습니다'))
+
+    def test_loading_rental_links_cannot_confirm_zero_sale(self):
+        with self.assertRaisesRegex(RuntimeError, 'still loading'):
+            collector.zero_sale_note([], 3, '매매 0\n전세 3\n로딩중')
+        self.assertIn('ZERO_CONFIRMED', collector.zero_sale_note([], 3, '매매 0\n전세 3'))
+
+    def test_incomplete_sale_cards_are_not_mislabeled_as_no_sale(self):
+        with self.assertRaisesRegex(RuntimeError, 'sale cards lack required'):
+            collector.zero_sale_note([{'articleNo': 'sale', 'area2': None}], 1, '매매 4억')
+
+    def test_result_wait_is_bounded_by_remaining_attempt_budget(self):
+        page = Mock()
+        with patch.object(collector.time, 'monotonic', return_value=10):
+            collector.wait_for_listing_result(page, deadline=30)
+        self.assertEqual(page.wait_for_function.call_args.kwargs['timeout'], 20000)
+
     def test_slow_expansion_fails_whole_attempt_instead_of_returning_partial_rows(self):
         page = Mock()
         first, later = Mock(), Mock()

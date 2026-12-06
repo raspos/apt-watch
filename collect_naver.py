@@ -100,7 +100,31 @@ def expand_listing_groups(page, deadline):
 
 
 def _empty_state(body_txt):
-    return bool('매물이 없습니다' in body_txt or '등록된 매물이 없습니다' in body_txt or re.search(r'매물\s*0\s*개', body_txt))
+    # The page initially renders "매물 0개 / 로딩중" before its article request
+    # completes. A count of zero alone is never evidence of an empty result.
+    return not re.search(r'로딩\s*중', body_txt) and bool(re.search(r'매물이\s*없습니다', body_txt))
+
+
+def wait_for_listing_result(page, deadline):
+    remaining_ms = min(60000, int((deadline - time.monotonic()) * 1000))
+    if remaining_ms <= 0:
+        raise TimeoutError('Timeout: complex time budget exhausted before listing results')
+    page.wait_for_function(r"""() => {
+      const body = document.body?.innerText || '';
+      const cards = [...document.querySelectorAll('li:has(a[href^="/articles/"])')];
+      return cards.some(c => /전용\s*[0-9.]+/.test(c.innerText || '')) ||
+        (!/로딩\s*중/.test(body) && /매물이\s*없습니다/.test(body));
+    }""", timeout=remaining_ms, polling=250)
+
+
+def zero_sale_note(raw, links, body):
+    if re.search(r'로딩\s*중', body):
+        raise RuntimeError('ZERO_UNCONFIRMED: listing result is still loading')
+    if raw:
+        raise RuntimeError('ZERO_UNCONFIRMED: sale cards lack required price/area/floor fields')
+    if links:
+        return f'ZERO_CONFIRMED: {links} listing link(s) rendered, none for sale'
+    raise RuntimeError('ZERO_UNCONFIRMED: no complete sale card rendered')
 
 
 def collect(page, target):
@@ -136,10 +160,7 @@ def collect(page, target):
 
         # Wait for article links to render if listings exist
         # (an ad / nearby-listing carousel also holds /articles/ links and renders first, so wait for a real card)
-        try:
-            page.locator('li:has(a[href^="/articles/"])', has_text=re.compile(r'전용\s*[0-9.]+')).first.wait_for(timeout=10000)
-        except Exception:
-            pass
+        wait_for_listing_result(page, deadline)
 
         # Check total count from tab or body text
         expected = 0
@@ -188,9 +209,7 @@ def collect(page, target):
             # Listing cards rendered but none carries a sale (매매) price -> a real zero for sale listings.
             # (The card parser skips non-sale cards, so count the rendered article links directly.)
             links = page.locator('a[href^="/articles/"]').count()
-            if raw or links:
-                return [], expected, f'ZERO_CONFIRMED: {links} listing link(s) rendered, none for sale'
-            raise RuntimeError(f'ZERO_UNCONFIRMED: page reports {expected} listing(s) but no card rendered')
+            return [], expected, zero_sale_note(raw, links, page.inner_text('body'))
         return rows, expected, None
     finally:
         page.remove_listener('response', observe)
