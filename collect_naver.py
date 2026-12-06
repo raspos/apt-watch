@@ -331,7 +331,7 @@ def main():
                                    (day, key, target.get('district'), target.get('name'), observed_utc, duration_sec, 0, 0, 0, err_msg))
                         print(json.dumps(dict(complex=key, error=str(error))), flush=True)
                         return 75
-                    except (ValueError, RuntimeError, BrowserError) as error:
+                    except (ValueError, RuntimeError, TimeoutError, BrowserError) as error:
                         attempt += 1
                         if attempt == 1:
                             print(f"{now()} Retrying complex {key} ({target.get('name')}) after transient error: {error}", flush=True)

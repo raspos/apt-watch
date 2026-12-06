@@ -1,10 +1,54 @@
+import json
+import tempfile
 import unittest
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
 from unittest.mock import Mock, patch
 
 import collect_naver as collector
 
 
 class ExpansionBudgetTest(unittest.TestCase):
+    def test_exhausted_complex_budget_records_failure_and_continues_panel(self):
+        day = datetime.now(ZoneInfo('Asia/Seoul')).date().isoformat()
+        targets = [dict(complex=key, district='11680', name=key) for key in ('slow', 'next')]
+        playwright = Mock()
+        browser = playwright.chromium.launch.return_value
+        original_store = collector.store
+
+        @contextmanager
+        def managed_store(path):
+            db = original_store(path)
+            try:
+                with db:
+                    yield db
+            finally:
+                db.close()
+
+        with tempfile.TemporaryDirectory() as directory:
+            manifest, database = Path(directory) / 'manifest.json', Path(directory) / 'history.sqlite3'
+            manifest.write_text(json.dumps(targets), encoding='utf-8')
+            with patch('sys.argv', ['collect_naver', '--manifest', str(manifest), '--store', str(database), '--day', day]), \
+                 patch('playwright.sync_api.sync_playwright') as factory, \
+                 patch.object(collector, 'store', side_effect=managed_store), \
+                 patch.object(collector.time, 'sleep'), \
+                 patch.object(collector, 'collect', side_effect=[
+                     TimeoutError('Timeout: complex time budget exhausted'),
+                     TimeoutError('Timeout: complex time budget exhausted'),
+                     ([], 0, 'ZERO_CONFIRMED: explicit empty result'),
+                 ]) as collect:
+                factory.return_value.__enter__.return_value = playwright
+                self.assertIsNone(collector.main())
+            with managed_store(database) as db:
+                self.assertEqual(dict(db.execute('SELECT complex,success FROM batches WHERE day=?', (day,))),
+                                 {'slow': 0, 'next': 1})
+                self.assertIn('budget exhausted', db.execute(
+                    'SELECT error_message FROM collection_telemetry WHERE complex=?', ('slow',)).fetchone()[0])
+            self.assertEqual([call.args[1]['complex'] for call in collect.call_args_list], ['slow', 'slow', 'next'])
+            browser.close.assert_called_once()
+
     def test_loading_zero_placeholder_is_not_an_empty_result(self):
         self.assertFalse(collector._empty_state('매물 0개\n도움말 보기\n로딩중'))
         self.assertFalse(collector._empty_state('매물 0개'))
