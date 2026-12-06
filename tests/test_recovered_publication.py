@@ -2,6 +2,7 @@
 import json
 import sqlite3
 import unittest
+from pathlib import Path
 
 from apt_watch import events
 from market_metrics import complete_complexes, quality_eligible
@@ -13,10 +14,12 @@ class RecoveredPublicationTest(unittest.TestCase):
         db.executescript('CREATE TABLE batches(day,complex,observed,success); '
                          'CREATE TABLE listings(day,complex,id,price,payload); '
                          'CREATE TABLE observation_quality(day,complex,status);')
+        panel = Path(__file__).resolve().parent.parent / 'data/fixed-110-panel.json'
+        ids = [str(c['complex']) for c in json.loads(panel.read_text(encoding='utf-8-sig'))] if panel.exists() else [str(i) for i in range(110)]
         for day, count, price in [('2026-12-04', 110, 100), ('2026-12-05', 2, 50),
                                   ('2026-12-06', 44, 90), ('2026-12-07', 105, 110)]:
             for number in range(count):
-                cx = str(number)
+                cx = ids[number]
                 db.execute('INSERT INTO batches VALUES (?,?,?,1)', (day, cx, day))
                 db.execute('INSERT INTO observation_quality VALUES (?,?,?)', (day, cx, 'VALID'))
                 db.execute('INSERT INTO listings VALUES (?,?,?,?,?)', (day, cx, 'one', price, '{}'))

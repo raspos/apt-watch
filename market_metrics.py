@@ -18,12 +18,14 @@ def quality_eligible(db):
     root = Path(__file__).resolve().parent
     panel = root / 'data/fixed-110-panel.json'
     holds = root / 'config/publication_holds.json'
-    planned = len(json.loads(panel.read_text(encoding='utf-8-sig'))) if panel.exists() else 110
+    panel_ids = {str(c['complex']) for c in json.loads(panel.read_text(encoding='utf-8-sig'))} if panel.exists() else None
+    planned = len(panel_ids) if panel_ids is not None else 110
     config = json.loads(holds.read_text(encoding='utf-8')) if holds.exists() else {}
     required = ceil(planned * config.get('minValidRate', 0.95))
     valid = defaultdict(set)
     for day, cx in db.execute("SELECT day,complex FROM observation_quality WHERE status='VALID'"):
-        valid[day].add(str(cx))
+        if panel_ids is None or str(cx) in panel_ids:
+            valid[day].add(str(cx))
     return {day: ids for day, ids in valid.items()
             if len(ids) >= required and day not in config.get('holdDays', [])}
 
