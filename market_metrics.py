@@ -1,9 +1,31 @@
 """Measures of seller behavior and market activity from dated observations."""
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
-from math import isfinite
+from math import isfinite, ceil
+from pathlib import Path
 from statistics import mean, median
 import json
+
+
+def quality_eligible(db):
+    """Publishable days and their VALID complexes, or None for legacy fixture DBs.
+
+    Recovered partial batches remain in SQLite but cannot become public price
+    transitions, asking series or inventory denominators simply by being success=1.
+    """
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='observation_quality'").fetchone():
+        return None
+    root = Path(__file__).resolve().parent
+    panel = root / 'data/fixed-110-panel.json'
+    holds = root / 'config/publication_holds.json'
+    planned = len(json.loads(panel.read_text(encoding='utf-8-sig'))) if panel.exists() else 110
+    config = json.loads(holds.read_text(encoding='utf-8')) if holds.exists() else {}
+    required = ceil(planned * config.get('minValidRate', 0.95))
+    valid = defaultdict(set)
+    for day, cx in db.execute("SELECT day,complex FROM observation_quality WHERE status='VALID'"):
+        valid[day].add(str(cx))
+    return {day: ids for day, ids in valid.items()
+            if len(ids) >= required and day not in config.get('holdDays', [])}
 
 def pct(numerator, denominator):
     return 100*numerator/denominator if denominator else None
@@ -209,9 +231,15 @@ def absorption(trade_count, daily_inventory, expected_days, complete_trade_scope
 
 def complete_complexes(db, day, days):
     start=(date.fromisoformat(day)-timedelta(days=days)).isoformat()
-    return {complex_id for complex_id,count in db.execute(
+    complete = {complex_id for complex_id,count in db.execute(
         'SELECT complex, COUNT(*) FROM batches WHERE success=1 AND day BETWEEN ? AND ? GROUP BY complex',
         (start,day)) if count==days+1}
+    eligible = quality_eligible(db)
+    if eligible is not None:
+        for offset in range(days + 1):
+            when = (date.fromisoformat(day) - timedelta(days=offset)).isoformat()
+            complete &= eligible.get(when, set())
+    return complete
 
 
 def region_concessions(db, events, day, districts):
@@ -303,6 +331,7 @@ def verified_asks(db, day):
 
 
 def build_market(db, history, day, districts, coverage, trades, observed, vintage_reader):
+    eligible_days = quality_eligible(db)
     roster=defaultdict(dict)
     for complex_id,code,raw in db.execute('SELECT complex,district,payload FROM listing_roster WHERE day=?',(day,)):
         if code in districts:
@@ -312,6 +341,8 @@ def build_market(db, history, day, districts, coverage, trades, observed, vintag
     snapshots=defaultdict(dict)
     observed_times={}
     for date_key,complex_id,captured in db.execute('SELECT day,complex,observed FROM batches WHERE success=1 AND day<=?',(day,)):
+        if eligible_days is not None and complex_id not in eligible_days.get(date_key, set()):
+            continue
         snapshots[date_key][complex_id]={}
         if date_key==day:
             observed_times[complex_id]=captured

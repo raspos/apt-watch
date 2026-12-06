@@ -34,3 +34,13 @@ The pool, sequential retry and quality recheck stop their own process trees on t
 browser descendants. They do not kill other Chrome instances. Raw staging data is retained and
 collection/publication quality thresholds are unchanged. Exit 0 alone does not prove publication:
 check the summary's gate, push, Pages status and source dates in the public payload.
+
+On this 8 GB PC, the Scheduler priority was changed from 7 (BelowNormal) to 4 (Normal)
+after observing 100% CPU load, about 160 MB available RAM, and four-minute driver startup
+on 2026-12-07. The task XML is backed up before local settings changes; the 06:00 trigger,
+IgnoreNew policy, wake behavior and six-hour limit are preserved. This does not prevent
+an explicit user restart, which Windows event 1074 confirmed caused the 2026-12-06 exit.
+
+Recovered partial days are also excluded from public asking-price transitions and series:
+days must meet the existing 95% VALID-panel gate, and only their VALID complexes are used.
+The raw batches and listings remain in SQLite for audit and later inspection.

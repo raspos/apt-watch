@@ -9,7 +9,7 @@ import math
 import os
 from pathlib import Path
 import sqlite3
-from market_metrics import build_market, concession, complete_complexes
+from market_metrics import build_market, concession, complete_complexes, quality_eligible
 from statistics import median
 from zoneinfo import ZoneInfo
 
@@ -80,9 +80,12 @@ def ingest(db, batch):
             db.executemany('INSERT INTO listings VALUES (?,?,?,?,?)', rows.values())
 
 def events(db):
+    eligible_days = quality_eligible(db)
     previous, seen = {}, defaultdict(dict)
     result = []
     for day, complex_id in db.execute('SELECT day,complex FROM batches WHERE success=1 ORDER BY day,complex'):
+        if eligible_days is not None and complex_id not in eligible_days.get(day, set()):
+            continue
         rows = {i:(p,raw) for i,p,raw in db.execute('SELECT id,price,payload FROM listings WHERE day=? AND complex=?',(day,complex_id))}
         old = previous.get(complex_id, {})
         for identity in sorted(set(old) | set(rows)):

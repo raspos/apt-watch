@@ -1,0 +1,31 @@
+"""Partial recovered days cannot silently enter public asking comparisons."""
+import json
+import sqlite3
+import unittest
+
+from apt_watch import events
+from market_metrics import complete_complexes, quality_eligible
+
+
+class RecoveredPublicationTest(unittest.TestCase):
+    def test_successful_partial_day_is_excluded_and_raw_rows_survive(self):
+        db = sqlite3.connect(':memory:')
+        db.executescript('CREATE TABLE batches(day,complex,observed,success); '
+                         'CREATE TABLE listings(day,complex,id,price,payload); '
+                         'CREATE TABLE observation_quality(day,complex,status);')
+        for day, count, price in [('2026-12-04', 110, 100), ('2026-12-05', 2, 50),
+                                  ('2026-12-06', 44, 90), ('2026-12-07', 105, 110)]:
+            for number in range(count):
+                cx = str(number)
+                db.execute('INSERT INTO batches VALUES (?,?,?,1)', (day, cx, day))
+                db.execute('INSERT INTO observation_quality VALUES (?,?,?)', (day, cx, 'VALID'))
+                db.execute('INSERT INTO listings VALUES (?,?,?,?,?)', (day, cx, 'one', price, '{}'))
+        approved = quality_eligible(db)
+        self.assertEqual(set(approved), {'2026-12-04', '2026-12-07'})
+        public_events = events(db)
+        self.assertFalse(any(e['day'] in ('2026-12-05', '2026-12-06') for e in public_events))
+        current = next(e for e in public_events if e['day'] == '2026-12-07')
+        self.assertEqual(current['before'], 100)
+        self.assertEqual(complete_complexes(db, '2026-12-07', 1), set())
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM listings WHERE day='2026-12-06'").fetchone()[0], 44)
+        db.close()
