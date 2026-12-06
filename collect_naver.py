@@ -77,22 +77,23 @@ COMPLEX_BUDGET_SEC = 300  # per attempt; explicit 403/429 backoffs remain outsid
 
 
 def expand_listing_groups(page, deadline):
+    timeout_message = 'Timeout: complex time budget exhausted while expanding listing groups'
     buttons = page.locator('button[class*="button-expand"]').all()
     print(f'{now()} expanding {len(buttons)} listing groups', flush=True)
     for index, button in enumerate(buttons, 1):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise TimeoutError('complex time budget exhausted while expanding listing groups')
+            raise TimeoutError(timeout_message)
         try:
             button.click(timeout=max(1, min(5000, int(remaining * 1000))))
             page.wait_for_timeout(120)
         except Exception:
             if time.monotonic() >= deadline:
-                raise TimeoutError('complex time budget exhausted while expanding listing groups')
+                raise TimeoutError(timeout_message)
         if index % 10 == 0:
             print(f'{now()} expanded group attempts {index}/{len(buttons)}', flush=True)
     if time.monotonic() >= deadline:
-        raise TimeoutError('complex time budget exhausted while expanding listing groups')
+        raise TimeoutError(timeout_message)
 
 
 def _empty_state(body_txt):

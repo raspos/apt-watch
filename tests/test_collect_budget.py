@@ -10,7 +10,7 @@ class ExpansionBudgetTest(unittest.TestCase):
         first, later = Mock(), Mock()
         page.locator.return_value.all.return_value = [first, later]
         with patch.object(collector.time, 'monotonic', side_effect=[0, 6]):
-            with self.assertRaisesRegex(TimeoutError, 'budget exhausted'):
+            with self.assertRaisesRegex(TimeoutError, 'Timeout:.*budget exhausted'):
                 collector.expand_listing_groups(page, deadline=5)
         first.click.assert_called_once_with(timeout=5000)
         later.click.assert_not_called()
