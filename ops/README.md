@@ -14,3 +14,23 @@ to `playwright install`: browsers installed from such a session are invisible to
 uses the system Chrome (`--channel chrome`) and retries its launch up to 3 times with a 60 s timeout.
 
 Morning check: `heartbeat.log` -> `data/logs/unattended_<day>_*.summary.json` -> `data/logs/collector/<day>/worker_*.log`.
+
+The launcher starts children with `CREATE_NO_WINDOW`, UTF-8 and unbuffered output. Bootstrap failures
+are recorded in `%USERPROFILE%\.apt-watch\child_bootstrap.log`; collector progress is streamed into
+the unattended log. A nonzero abnormal child exit is reconciled immediately when the launcher survives.
+After a full reboot, the next run reconciles dead RUNNING summaries; live PIDs are left untouched.
+The OS lock `data/logs/unattended.lock` rejects overlapping unattended runs (exit 4), and is released
+by Windows even after a forced shutdown. Keep Scheduler's `IgnoreNew` policy as a second guard.
+
+An interrupted parallel run leaves committed data in `data/staging/<day>/<stamp>/worker_*.sqlite3`
+(including WAL files). Resume recovers these before selecting pending targets, verifies integrity,
+keeps the original day, and never overwrites a successful main batch with an older staging attempt.
+Back up the main DB with SQLite's online backup API and preserve staging DB/WAL files before manual
+recovery. With no collectors running, `parallel_collector.recover_staging(day, db_path)` can recover
+an older interrupted day without making any network request; run `observation_quality.assess_day`
+afterwards. Never run today's collector with a past `--day` to fill a historical gap.
+
+The pool, sequential retry and quality recheck stop their own process trees on timeout, including
+browser descendants. They do not kill other Chrome instances. Raw staging data is retained and
+collection/publication quality thresholds are unchanged. Exit 0 alone does not prove publication:
+check the summary's gate, push, Pages status and source dates in the public payload.

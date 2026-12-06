@@ -125,13 +125,26 @@ def main():
         return 0
     keep_awake(True)
     notify('APT WATCH 수집 중', '끝날 때까지(약 1.5~2시간) PC를 끄거나 다시 시작하지 마세요. 충전기와 화면 열어 두기.', stay=True)
-    cmd = [sys.executable, str(PROJECT / 'scripts' / 'run_daily_unattended.py')] + passthru
+    cmd = [sys.executable, '-u', str(PROJECT / 'scripts' / 'run_daily_unattended.py')] + passthru
     hb('running ' + ' '.join(cmd[1:]))
-    code = subprocess.call(cmd, cwd=str(PROJECT))
-    hb(f'run_daily_unattended exit code {code}')
-    keep_awake(False)
+    try:
+        env = dict(os.environ, PYTHONUNBUFFERED='1', PYTHONIOENCODING='utf-8')
+        with open(HERE / 'child_bootstrap.log', 'a', encoding='utf-8') as boot:
+            child = subprocess.Popen(cmd, cwd=str(PROJECT), env=env,
+                                     stdout=boot, stderr=subprocess.STDOUT,
+                                     creationflags=subprocess.CREATE_NO_WINDOW)
+            hb(f'child pid={child.pid}')
+            code = child.wait()
+            hb(f'run_daily_unattended exit code {code} (0x{code & 0xffffffff:08X})')
+            if code not in (0, 1, 4):
+                result = subprocess.run(cmd[:3] + ['--reconcile-exit', str(child.pid), str(code)],
+                                        cwd=str(PROJECT), env=env, stdout=boot, stderr=subprocess.STDOUT,
+                                        timeout=60, creationflags=subprocess.CREATE_NO_WINDOW)
+                hb(f'exit reconciliation code={result.returncode}')
+    finally:
+        keep_awake(False)
     if code == 0:
-        notify('APT WATCH 수집 끝', '오늘 수집·공표가 끝났습니다. 이제 PC를 꺼도 됩니다.')
+        notify('APT WATCH 작업 끝', '수집·검증 작업이 끝났습니다. 공표 여부는 실행 요약에서 확인하세요.')
     else:
         notify('APT WATCH 수집 끝 (확인 필요)', f'수집은 끝났지만 공표되지 않았습니다(코드 {code}). PC는 꺼도 됩니다.')
     return code

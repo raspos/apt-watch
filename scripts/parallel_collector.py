@@ -18,10 +18,16 @@ import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from statistics import mean, median
 from zoneinfo import ZoneInfo
+
+if __package__:
+    from .process_control import spawn_options, stop_tree
+else:
+    from process_control import spawn_options, stop_tree
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -65,7 +71,7 @@ def ensure_tables(db):
     );
     """)
 
-def merge_all_staging_atomic(worker_stores, main_store_path):
+def merge_all_staging_atomic(worker_stores, main_store_path, recover_day=None):
     """Atomically merge all worker staging SQLite DBs into the main history DB.
     Guarantees:
       1. All-or-nothing atomicity: Reads all valid staging DBs first, writes in a single unified transaction.
@@ -84,15 +90,24 @@ def merge_all_staging_atomic(worker_stores, main_store_path):
             continue
         s_conn = None
         try:
-            s_conn = sqlite3.connect(w_store)
+            s_conn = sqlite3.connect(f'{w_store.as_uri()}?mode=ro', uri=True)
             chk = s_conn.execute("PRAGMA integrity_check").fetchone()
             if chk != ('ok',):
                 corrupted_stores.append((w_store, f"Integrity check failed: {chk}"))
                 continue
-            ensure_tables(s_conn)
             s_batches = s_conn.execute("SELECT day, complex, observed, success FROM batches").fetchall()
             s_listings = s_conn.execute("SELECT day, complex, id, price, payload FROM listings").fetchall()
             s_telemetry = s_conn.execute("SELECT day, complex, district, name, started_at, duration_sec, listings_count, expected_count, success, error_message FROM collection_telemetry").fetchall()
+
+            if recover_day is not None:
+                # Only recover committed observations for this day. Never overwrite a
+                # successful main batch with an older (or failed) interrupted attempt.
+                with closing(sqlite3.connect(main_store_path)) as main:
+                    done = set(main.execute('SELECT day, complex FROM batches WHERE success=1'))
+                keys = {(r[0], r[1]) for r in s_batches if r[0] == recover_day and (r[0], r[1]) not in done}
+                s_batches = [r for r in s_batches if (r[0], r[1]) in keys]
+                s_listings = [r for r in s_listings if (r[0], r[1]) in keys]
+                s_telemetry = [r for r in s_telemetry if (r[0], r[1]) in keys]
 
             all_batches.extend(s_batches)
             all_listings.extend(s_listings)
@@ -100,7 +115,8 @@ def merge_all_staging_atomic(worker_stores, main_store_path):
             # listing_roster (district per complex) is written by collect_naver.py; it was never merged,
             # which left the 25-district coverage audit with 0 districts (found 2026-11-14).
             if s_conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='listing_roster'").fetchone():
-                all_roster.extend(s_conn.execute("SELECT day, complex, district, payload FROM listing_roster").fetchall())
+                roster = s_conn.execute("SELECT day, complex, district, payload FROM listing_roster").fetchall()
+                all_roster.extend(r for r in roster if recover_day is None or (r[0], r[1]) in keys)
         except Exception as e:
             corrupted_stores.append((w_store, str(e)))
         finally:
@@ -146,6 +162,20 @@ def merge_all_staging_atomic(worker_stores, main_store_path):
     m_conn.close()
     return len(all_batches), len(all_listings), len(all_telemetry), corrupted_stores
 
+
+def recover_staging(day, main_store_path, staging_root=None):
+    """Replay interrupted stores, retaining the original day and every source file.
+
+    The unattended run lock must be held by the caller: staging must have no live writers.
+    """
+    root = Path(staging_root) if staging_root else ROOT / 'data' / 'staging'
+    recovered = []
+    for store in sorted((root / day).glob('*/worker_*.sqlite3')):
+        result = merge_all_staging_atomic([store], main_store_path, recover_day=day)
+        print(f'[Recovery] {store}: batches={result[0]} listings={result[1]} errors={result[3]}', flush=True)
+        recovered.append((str(store), result[:3], [(str(p), e) for p, e in result[3]]))
+    return recovered
+
 def run_worker_pool(targets, day, main_store_path, num_workers=8, timeout_per_worker=1800, resume=True):
     start_time = time.monotonic()
     timestamp_str = datetime.now().strftime('%Y%m%d_%H%M%S')
@@ -166,6 +196,10 @@ def run_worker_pool(targets, day, main_store_path, num_workers=8, timeout_per_wo
     # 2. Check already completed targets if resume
     main_db = sqlite3.connect(main_store_path)
     ensure_tables(main_db)
+    main_db.close()
+    if resume:
+        recover_staging(day, main_store_path)
+    main_db = sqlite3.connect(main_store_path)
     done_ids = {str(r[0]) for r in main_db.execute("SELECT complex FROM batches WHERE day=? AND success=1", (day,)).fetchall()}
     main_db.close()
 
@@ -220,7 +254,7 @@ def run_worker_pool(targets, day, main_store_path, num_workers=8, timeout_per_wo
             if resume:
                 cmd.append('--resume')
 
-            proc = subprocess.Popen(cmd, stdout=log_fp, stderr=subprocess.STDOUT, cwd=str(ROOT))
+            proc = subprocess.Popen(cmd, stdout=log_fp, stderr=subprocess.STDOUT, cwd=str(ROOT), **spawn_options())
             processes.append((proc, log_fp, w_idx, len(shard), time.monotonic()))
             worker_metas.append({
                 'worker_id': w_idx + 1,
@@ -271,11 +305,7 @@ def run_worker_pool(targets, day, main_store_path, num_workers=8, timeout_per_wo
                 print(f"[TIMEOUT] Worker pool exceeded {timeout_per_worker}s! Terminating remaining workers gracefully...")
                 for proc, log_fp, w_idx, count, t0 in processes:
                     if proc.poll() is None:
-                        proc.terminate()
-                        try:
-                            proc.wait(timeout=10)
-                        except subprocess.TimeoutExpired:
-                            proc.kill()
+                        stop_tree(proc)
                 break
 
             time.sleep(10)
@@ -287,6 +317,7 @@ def run_worker_pool(targets, day, main_store_path, num_workers=8, timeout_per_wo
         # Close all file pointers
         for proc, log_fp, w_idx, count, t0 in processes:
             try:
+                stop_tree(proc)
                 log_fp.close()
             except Exception:
                 pass

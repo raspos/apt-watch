@@ -24,6 +24,7 @@ from zoneinfo import ZoneInfo
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'scripts'))
 import observation_quality as oq  # noqa: E402
+from process_control import run_streamed
 
 def check_db_integrity(db_path):
     print(f"[DB Check] Verifying integrity for {db_path.name}...")
@@ -140,7 +141,7 @@ def run_daily_operation(day=None, manifest_path=None, resume=True, timeout=10800
         
     print(f"\n[Step 1] Starting supervised Naver collection (workers: {workers}, timeout: {timeout}s)...")
     col_t0 = time.time()
-    col_res = subprocess.run(collector_args, capture_output=True, text=True, encoding='utf-8')
+    col_res = run_streamed(collector_args, timeout=timeout + 120, cwd=str(ROOT))
     col_elapsed = time.time() - col_t0
     print(f"Collector finished with return code {col_res.returncode} in {col_elapsed:.2f}s")
     if col_res.stdout:
@@ -176,7 +177,7 @@ def run_daily_operation(day=None, manifest_path=None, resume=True, timeout=10800
                 '--day', target_day
             ]
             try:
-                rr = subprocess.run(cmd_retry, capture_output=True, text=True, encoding='utf-8', timeout=max(1800, 45 * len(retry_manifest)))
+                rr = run_streamed(cmd_retry, timeout=max(1800, 45 * len(retry_manifest)), cwd=str(ROOT))
                 if rr.returncode != 0:
                     print(f"[Step 1-1] WARNING: retry collector exited with code {rr.returncode}; merging only what was stored.")
             except subprocess.TimeoutExpired:

@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -51,6 +52,26 @@ class StageTrackingTest(unittest.TestCase):
 
 
 class StaleRunTest(unittest.TestCase):
+    def test_live_run_is_never_reclassified(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'unattended_live.summary.json'
+            path.write_text(json.dumps({'status': 'RUNNING', 'pid': os.getpid()}), encoding='utf-8')
+            self.assertEqual(rdu.mark_stale_runs(Path(d)), [])
+            self.assertEqual(json.loads(path.read_text())['status'], 'RUNNING')
+
+    def test_launcher_records_abnormal_exit_and_stops_running_stages(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'unattended_dead.summary.json'
+            path.write_text(json.dumps({'status': 'RUNNING', 'pid': 987654,
+                                        'stages': {'collection': 'RUNNING', 'quality': 'PENDING'}}), encoding='utf-8')
+            rdu.mark_stale_runs(Path(d), exited_pid=987654, exit_code=0x40010004)
+            saved = json.loads(path.read_text())
+            self.assertEqual(saved['status'], 'UNKNOWN_TERMINATION')
+            self.assertEqual(saved['exitCode'], 0x40010004)
+            self.assertIsNotNone(saved['finishedAt'])
+            self.assertEqual(saved['stages']['collection'], 'INTERRUPTED')
+            self.assertEqual(saved['stages']['quality'], 'NOT_ATTEMPTED')
+
     def test_running_summary_is_reclassified(self):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)

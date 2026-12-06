@@ -12,6 +12,7 @@ import tempfile
 import json
 from pathlib import Path
 import sys
+from contextlib import closing
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -108,6 +109,21 @@ class TestStagingDBResilience(unittest.TestCase):
         conn.close()
 
         self.assertEqual(days, ['2026-11-10', '2026-11-11', '2026-11-12'])
+
+    def test_recovery_keeps_day_and_does_not_replace_success(self):
+        worker = self.create_sample_worker_db('interrupted', '2026-11-12', '2001', 3)
+        merge_all_staging_atomic([worker], self.main_db, recover_day='2026-11-13')
+        with closing(sqlite3.connect(self.main_db)) as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM batches').fetchone()[0], 1)
+        merge_all_staging_atomic([worker], self.main_db, recover_day='2026-11-12')
+        with sqlite3.connect(worker) as db:
+            db.execute('UPDATE batches SET success=0')
+            db.execute('UPDATE listings SET price=1')
+        db.close()
+        merge_all_staging_atomic([worker], self.main_db, recover_day='2026-11-12')
+        with closing(sqlite3.connect(self.main_db)) as db:
+            self.assertEqual(db.execute("SELECT success FROM batches WHERE day='2026-11-12'").fetchone()[0], 1)
+            self.assertGreater(db.execute("SELECT MIN(price) FROM listings WHERE day='2026-11-12'").fetchone()[0], 1)
 
 if __name__ == '__main__':
     unittest.main()

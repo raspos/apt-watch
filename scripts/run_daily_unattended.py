@@ -29,6 +29,7 @@ from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'scripts'))
+from run_lock import pid_is_alive, run_lock
 REPO_API = 'https://api.github.com/repos/raspos/apt-watch/actions/runs'
 
 STAGES = ('collection', 'quality', 'gate', 'analysis', 'backup', 'publicationApproval', 'githubPush', 'pagesDeploy')
@@ -116,7 +117,7 @@ class TeeTracker:
         self.log.flush()
 
 
-def mark_stale_runs(log_dir, current=None):
+def mark_stale_runs(log_dir, current=None, exited_pid=None, exit_code=None):
     """Reclassify summaries left in RUNNING by a killed process or a power loss."""
     changed = []
     for p in sorted(log_dir.glob('unattended_*.summary.json')):
@@ -126,13 +127,25 @@ def mark_stale_runs(log_dir, current=None):
             d = json.loads(p.read_text(encoding='utf-8'))
         except Exception:
             continue
-        if d.get('status') != 'RUNNING':
+        if d.get('status') not in ('RUNNING', 'INTERRUPTED', 'UNKNOWN_TERMINATION'):
+            continue
+        if d.get('status') != 'RUNNING' and not any(s in ('RUNNING', 'PENDING') for s in d.get('stages', {}).values()):
+            continue
+        if exited_pid is not None and d.get('pid') != exited_pid:
+            continue
+        if exited_pid is None and pid_is_alive(d.get('pid')):
             continue
         log = Path(d.get('log', ''))
-        d['status'] = 'INTERRUPTED' if log.exists() and log.stat().st_size > 0 else 'UNKNOWN_TERMINATION'
+        d['status'] = 'INTERRUPTED' if log.is_file() and log.stat().st_size > 0 else 'UNKNOWN_TERMINATION'
         d['terminationDetectedAt'] = _now()
         d['terminationNote'] = 'process ended without writing a final status (forced kill, power loss or sleep)'
-        if log.exists():
+        if exit_code is not None:
+            d['exitCode'] = exit_code
+            d['finishedAt'] = _now()
+            d['terminationNote'] = f'launcher observed child exit {exit_code} (0x{exit_code & 0xffffffff:08X}) without a final summary'
+        for stage, state in d.get('stages', {}).items():
+            d['stages'][stage] = 'INTERRUPTED' if state == 'RUNNING' else 'NOT_ATTEMPTED' if state == 'PENDING' else state
+        if log.is_file():
             d['lastLogLines'] = log.read_text(encoding='utf-8', errors='replace').strip().splitlines()[-5:]
         p.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding='utf-8')
         changed.append(p.name)
@@ -204,7 +217,7 @@ def heartbeat(msg):
         pass
 
 
-def main(argv=None):
+def _main(argv=None):
     heartbeat('start')
     ap = argparse.ArgumentParser()
     ap.add_argument('--day')
@@ -212,17 +225,21 @@ def main(argv=None):
     ap.add_argument('--workers', type=int, default=8)
     ap.add_argument('--timeout', type=int, default=10800)
     ap.add_argument('--log-dir', default=str(ROOT / 'data' / 'logs'))
+    ap.add_argument('--reconcile-exit', nargs=2, type=int, metavar=('PID', 'CODE'))
     a = ap.parse_args(argv)
     day = a.day or datetime.now(ZoneInfo('Asia/Seoul')).date().isoformat()
 
     log_dir = Path(a.log_dir)
     log_dir.mkdir(parents=True, exist_ok=True)
+    if a.reconcile_exit:
+        mark_stale_runs(log_dir, exited_pid=a.reconcile_exit[0], exit_code=a.reconcile_exit[1])
+        return 0
     stale = mark_stale_runs(log_dir)
     stamp = datetime.now().strftime('%Y-%m-%d_%H%M%S')
     log_path = log_dir / f'unattended_{stamp}.log'
     summary = Summary(log_dir / f'unattended_{stamp}.summary.json', {
         'day': day, 'startedAt': _now(), 'finishedAt': None, 'exitCode': None, 'status': 'RUNNING',
-        'python': sys.executable, 'root': str(ROOT), 'log': str(log_path), 'staleRunsReclassified': stale})
+        'pid': os.getpid(), 'python': sys.executable, 'root': str(ROOT), 'log': str(log_path), 'staleRunsReclassified': stale})
 
     heartbeat(f'log {log_path.name}')
     log = open(log_path, 'w', encoding='utf-8', buffering=1)
@@ -257,6 +274,15 @@ def main(argv=None):
         sys.stdout, sys.stderr = sys.__stdout__, sys.__stderr__   # avoid Python's exit code 120 on flushing a closed log
         log.close()
     return code
+
+
+def main(argv=None):
+    try:
+        with run_lock(ROOT / 'data' / 'logs' / 'unattended.lock'):
+            return _main(argv)
+    except RuntimeError as exc:
+        heartbeat(str(exc))
+        return 4
 
 
 if __name__ == '__main__':

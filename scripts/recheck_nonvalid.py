@@ -18,6 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'scripts'))
 import observation_quality as oq  # noqa: E402
+from process_control import run_streamed
 
 SUPERSEDED_DDL = """
 CREATE TABLE IF NOT EXISTS superseded_listings (
@@ -39,8 +40,7 @@ def recheck(db_file, manifest, day, timeout_per_complex=90):
     mf.write_text(json.dumps(targets, ensure_ascii=False, indent=2), encoding='utf-8')
     cmd = [sys.executable, '-u', str(ROOT / 'collect_naver.py'), '--manifest', str(mf), '--store', str(store), '--day', day]
     try:
-        subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace',
-                       timeout=max(600, timeout_per_complex * len(targets)), cwd=str(ROOT))
+        run_streamed(cmd, timeout=max(600, timeout_per_complex * len(targets)), cwd=str(ROOT))
     except subprocess.TimeoutExpired:
         pass
     if not store.exists():
