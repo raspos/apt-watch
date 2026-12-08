@@ -31,6 +31,7 @@ class ExpansionBudgetTest(unittest.TestCase):
             manifest, database = Path(directory) / 'manifest.json', Path(directory) / 'history.sqlite3'
             manifest.write_text(json.dumps(targets), encoding='utf-8')
             with patch('sys.argv', ['collect_naver', '--manifest', str(manifest), '--store', str(database), '--day', day]), \
+                 patch.object(collector, 'SourceLimit', return_value=collector.SourceLimit(path=database.with_suffix('.limits'))), \
                  patch('playwright.sync_api.sync_playwright') as factory, \
                  patch.object(collector, 'store', side_effect=managed_store), \
                  patch.object(collector.time, 'sleep'), \

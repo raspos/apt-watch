@@ -53,7 +53,18 @@ nonzero status and the existing restart policy.
 Each collection attempt budgets five minutes for page loading and group expansion;
 individual expansion clicks wait at most five seconds, with progress logged every ten
 buttons. Exhausting the budget fails the attempt rather than accepting a truncated result.
-The existing 403/429 backoff schedule is preserved outside this per-attempt budget.
+HTTP 403 retains its existing bounded backoff. HTTP 429 stops all Naver requests for the
+run, including the pool, sequential fallback and quality recheck. The launcher uses DNS
+for network readiness and skips that check during a hold. Browser requests use Chrome's
+default identity. Already committed rows can still be assessed offline.
+
+`data/logs/naver_rate_limits.sqlite3` stores the source response time, Retry-After and
+earliest eligible time separately from listing observations. A new run honors either
+form of Retry-After (delta seconds or an HTTP date). With no usable header, the next
+scheduled 06:00 KST is the local retry opportunity. Source recovery remains unconfirmed.
+The unattended summary records SOURCE_RATE_LIMITED and child code 76. The launcher
+maps it to Scheduler code 0 to avoid whole-run retries. The existing 95% publication
+gate still applies, and a source-limited run withholds publication.
 
 Article readiness waits up to sixty seconds within that same attempt budget. A temporary
 `매물 0개 / 로딩중` placeholder is not a confirmed empty result; incomplete sale cards

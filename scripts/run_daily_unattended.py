@@ -12,6 +12,7 @@ Final status
   PUBLISHED            pushed to GitHub AND the Pages deployment for that commit succeeded
   PUBLISH_UNCONFIRMED  pushed, but the Pages deployment result could not be confirmed
   COMPLETED_WITHHELD   ran to the end, publication withheld by the quality gate (incl. PARTIAL_SUCCESS)
+  SOURCE_RATE_LIMITED  source returned HTTP 429; further collection and publication withheld
   FAILED               exception, crash, push failure or Pages deployment failure
 """
 import argparse
@@ -30,6 +31,7 @@ from zoneinfo import ZoneInfo
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'scripts'))
 from run_lock import pid_is_alive, run_lock
+from naver_rate_limit import EXIT_RATE_LIMITED
 REPO_API = 'https://api.github.com/repos/raspos/apt-watch/actions/runs'
 
 STAGES = ('collection', 'quality', 'gate', 'analysis', 'backup', 'publicationApproval', 'githubPush', 'pagesDeploy')
@@ -106,6 +108,10 @@ class TeeTracker:
         return len(s)
 
     def feed(self, line):
+        if line.startswith('[Source rate limit] '):
+            self.summary.data['sourceLimit'] = json.loads(line.removeprefix('[Source rate limit] '))
+            self.summary.stage('collection', 'SOURCE_RATE_LIMITED')
+            self.summary.stage('publicationApproval', 'WITHHELD')
         for marker, stage, state in MARKERS:
             if marker in line:
                 self.summary.stage(stage, state)
@@ -153,6 +159,8 @@ def mark_stale_runs(log_dir, current=None, exited_pid=None, exit_code=None):
 
 
 def classify(exit_code, stages, error=None):
+    if error is None and exit_code == EXIT_RATE_LIMITED:
+        return 'SOURCE_RATE_LIMITED'
     if error is not None or exit_code not in (0, 1):
         return 'FAILED'
     if stages.get('githubPush') == 'FAILED' or stages.get('pagesDeploy') == 'FAILED':
@@ -255,6 +263,10 @@ def _main(argv=None):
         code = getattr(e, 'code', None) if isinstance(e, SystemExit) and isinstance(getattr(e, 'code', None), int) else 3
     finally:
         st = summary.data['stages']
+        if code == EXIT_RATE_LIMITED:
+            for name in STAGES:
+                if st[name] == 'PENDING':
+                    summary.stage(name, 'NOT_ATTEMPTED')
         if st['githubPush'] == 'DONE':
             sha = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=ROOT, capture_output=True, text=True).stdout.strip()
             summary.data['pushedCommit'] = sha

@@ -17,6 +17,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -25,6 +26,12 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'scripts'))
 import observation_quality as oq  # noqa: E402
 from process_control import run_streamed
+from naver_rate_limit import EXIT_RATE_LIMITED, SourceLimit
+
+
+def withhold_for_source(held):
+    print('[Source rate limit] ' + json.dumps(held, ensure_ascii=False), flush=True)
+    return EXIT_RATE_LIMITED
 
 def check_db_integrity(db_path):
     print(f"[DB Check] Verifying integrity for {db_path.name}...")
@@ -99,6 +106,10 @@ def run_daily_operation(day=None, manifest_path=None, resume=True, timeout=10800
     target_day = day or start_time.date().isoformat()
     manifest_file = Path(manifest_path) if manifest_path else (ROOT / 'data' / 'fixed-110-panel.json')
     db_file = ROOT / 'data' / 'history.sqlite3'
+    limit = SourceLimit()
+    held = limit.active()
+    if held:
+        return withhold_for_source(held)
     
     print("="*80)
     print(f"APT WATCH DAILY OPERATION [{target_day}] START")
@@ -141,7 +152,9 @@ def run_daily_operation(day=None, manifest_path=None, resume=True, timeout=10800
         
     print(f"\n[Step 1] Starting supervised Naver collection (workers: {workers}, timeout: {timeout}s)...")
     col_t0 = time.time()
+    collector_args.extend(['--source-run', limit.run])
     col_res = run_streamed(collector_args, timeout=timeout + 120, cwd=str(ROOT))
+    held = limit.active(exit_code=col_res.returncode)
     col_elapsed = time.time() - col_t0
     print(f"Collector finished with return code {col_res.returncode} in {col_elapsed:.2f}s")
     if col_res.stdout:
@@ -162,7 +175,7 @@ def run_daily_operation(day=None, manifest_path=None, resume=True, timeout=10800
     failed_complex_ids = [str(c['complex']) for c in json.loads(manifest_file.read_text(encoding='utf-8-sig'))
                           if str(c['complex']) not in _ok]
     db.close()
-    if failed_complex_ids:
+    if failed_complex_ids and not held:
         print(f"\n[Step 1-1] Auto-retrying {len(failed_complex_ids)} failed complexes...")
         retry_manifest = [c for c in json.loads(manifest_file.read_text(encoding='utf-8-sig')) if str(c['complex']) in set(failed_complex_ids)]
         if retry_manifest:
@@ -174,17 +187,18 @@ def run_daily_operation(day=None, manifest_path=None, resume=True, timeout=10800
                 sys.executable, '-u', str(ROOT / 'collect_naver.py'),
                 '--manifest', str(retry_mf_path),
                 '--store', str(retry_store),
-                '--day', target_day
+                '--day', target_day, '--source-run', limit.run
             ]
             try:
                 rr = run_streamed(cmd_retry, timeout=max(1800, 45 * len(retry_manifest)), cwd=str(ROOT))
+                held = limit.active(exit_code=rr.returncode)
                 if rr.returncode != 0:
                     print(f"[Step 1-1] WARNING: retry collector exited with code {rr.returncode}; merging only what was stored.")
             except subprocess.TimeoutExpired:
                 print("[Step 1-1] WARNING: retry collector timed out after 1800s; merging only what was stored.")
             if retry_store.exists():
                 # Retry data is judged in the staging store BEFORE it can touch the main DB.
-                with sqlite3.connect(retry_store) as rdb, sqlite3.connect(db_file) as mdb:
+                with closing(sqlite3.connect(retry_store)) as rdb, closing(sqlite3.connect(db_file)) as mdb, mdb:
                     verdicts = oq.validate_retry_store(mdb, rdb, target_day, retry_manifest)
                     accepted = [cx for cx, (ok_, _) in verdicts.items() if ok_]
                     rejected = {cx: why for cx, (ok_, why) in verdicts.items() if not ok_}
@@ -199,15 +213,18 @@ def run_daily_operation(day=None, manifest_path=None, resume=True, timeout=10800
                     print(f"  - rejected {cx}: {why}")
 
     # 3-2. Observation quality assessment (VALID / SUSPECT / INVALID / UNKNOWN) before the gate
-    with sqlite3.connect(db_file) as qdb:
+    with closing(sqlite3.connect(db_file)) as qdb, qdb:
         qsum = oq.assess_day(qdb, target_day, json.loads(manifest_file.read_text(encoding='utf-8-sig')))
     print(f"[Quality] {qsum}")
     # 3-3. Re-collect SUSPECT / INVALID complexes once (partial pages, unconfirmed zeros), then re-assess
-    if qsum.get('suspect', 0) + qsum.get('invalid', 0) > 0:
+    held = held or limit.active()
+    if not held and qsum.get('suspect', 0) + qsum.get('invalid', 0) > 0:
         import recheck_nonvalid
-        rc = recheck_nonvalid.recheck(db_file, json.loads(manifest_file.read_text(encoding='utf-8-sig')), target_day)
+        rc = recheck_nonvalid.recheck(db_file, json.loads(manifest_file.read_text(encoding='utf-8-sig')),
+                                      target_day, source_run=limit.run)
+        held = rc.get('sourceLimit')
         print(f"[Recheck] re-collected {rc['rechecked']}, accepted {len(rc['accepted'])}, rejected {len(rc['rejected'])}")
-        with sqlite3.connect(db_file) as qdb:
+        with closing(sqlite3.connect(db_file)) as qdb, qdb:
             qsum = oq.assess_day(qdb, target_day, json.loads(manifest_file.read_text(encoding='utf-8-sig')))
         print(f"[Quality] {qsum}")
 
@@ -230,7 +247,7 @@ def run_daily_operation(day=None, manifest_path=None, resume=True, timeout=10800
         planned_targets = json.load(f)
     planned_count = len(planned_targets)
 
-    with sqlite3.connect(db_file) as qdb:
+    with closing(sqlite3.connect(db_file)) as qdb, qdb:
         success_ids = {str(c) for c in oq.valid_complexes(qdb, target_day)}   # collected AND quality-verified
         _all_ok = {str(r[0]) for r in qdb.execute("SELECT complex FROM batches WHERE day=? AND success=1", (target_day,))}
     print(f"  수집 성공 {len(_all_ok)}개 중 품질 검증 통과 {len(success_ids)}개 (나머지는 SUSPECT/INVALID/UNKNOWN)")
@@ -249,6 +266,7 @@ def run_daily_operation(day=None, manifest_path=None, resume=True, timeout=10800
     print(f"  핵심 표본 수집 성공률:     {success_rate*100:.1f}%")
     print(f"  판정 상태:                 {operational_status}")
 
+    held = held or limit.active()
     if operational_status == 'CORE_QUALITY_BREACH':
         print(f"\n[CRITICAL QUALITY FAILURE] {gate_msg}")
         print("새로운 확정값 공표 및 배포를 중단하고 기존 확정값을 보존합니다.")
@@ -263,9 +281,11 @@ def run_daily_operation(day=None, manifest_path=None, resume=True, timeout=10800
             'message': gate_msg,
             'timestamp': datetime.now(timezone.utc).isoformat()
         }, ensure_ascii=False, indent=2), encoding='utf-8')
-        return 1
+        return withhold_for_source(held) if held else 1
 
-    elif operational_status == 'PARTIAL_SUCCESS':
+    if held:
+        return withhold_for_source(held)
+    if operational_status == 'PARTIAL_SUCCESS':
         print(f"\n[NOTICE] {gate_msg}")
         print("내부 관측 데이터 및 스냅샷은 안전하게 보존하며, 확정지수 공식 공표는 유예합니다.")
     else:
