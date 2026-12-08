@@ -10,6 +10,7 @@ from apt_watch import ROOT, now, read_trades, store
 from seoul_feed import import_delivery
 
 from naver_compat import price_manwon
+from scripts.naver_rate_limit import EXIT_RATE_LIMITED, ORIGIN, SourceLimit
 
 
 COMPLEX_URL = 'https://fin.land.naver.com/complexes/{complex_no}'
@@ -72,8 +73,8 @@ def _rendered_articles_with_fallback(page):
 
 
 ZERO_CONFIRMED = 'ZERO_CONFIRMED: empty-state message on page'
-BLOCK_BACKOFF_SEC = (60, 180, 300)   # waits after a Naver 403/429 before retrying the same complex
-COMPLEX_BUDGET_SEC = 300  # per attempt; explicit 403/429 backoffs remain outside this budget
+BLOCK_BACKOFF_SEC = (60, 180, 300)   # existing handling for HTTP 403
+COMPLEX_BUDGET_SEC = 300
 
 
 def expand_listing_groups(page, deadline):
@@ -131,7 +132,7 @@ def collect(page, target):
     deadline = time.monotonic() + COMPLEX_BUDGET_SEC
     blocked = []
     def observe(response):
-        if response.status in (403, 429) and response.url.startswith(
+        if response.status == 403 and response.url.startswith(
             ('https://fin.land.naver.com/', 'https://m.land.naver.com/')
         ) and response.request.resource_type in ('document', 'fetch', 'xhr'):
             blocked.append(response.status)
@@ -237,6 +238,7 @@ def main():
     parser.add_argument('--channel', default='chrome')
     parser.add_argument('--day', default=now()[:10], help='Observation day (YYYY-MM-DD)')
     parser.add_argument('--resume', action='store_true', help='Skip complexes already successfully collected on the target day')
+    parser.add_argument('--source-run')
     args = parser.parse_args()
     manifest = json.loads(args.manifest.read_text(encoding='utf-8-sig'))
     if args.write_roster:
@@ -251,14 +253,17 @@ def main():
 
     day = args.day
     today_kst = datetime.now(ZoneInfo('Asia/Seoul')).date().isoformat()
-    if day > today_kst:
-        raise ValueError(f"Target observation day {day} cannot be in the future (today is {today_kst})")
+    if day != today_kst:
+        raise ValueError(f"Live observation day must be today ({today_kst}), got {day}")
+    limit = SourceLimit(args.source_run)
+    if limit.active():
+        return EXIT_RATE_LIMITED
 
     print(f'{now()} starting Playwright driver for day {day}', flush=True)
     with store(args.store) as db, sync_playwright() as playwright:
         print(f'{now()} Playwright driver ready', flush=True)
         import_delivery(db, manifest, [], day, args.district)
-        launch_args = ['--disable-blink-features=AutomationControlled', '--no-sandbox']
+        launch_args = ['--no-sandbox']
         browser = None
         for launch_try in range(1, 4):
             try:
@@ -271,21 +276,18 @@ def main():
             browser = playwright.chromium.launch(headless=True, timeout=60000, args=launch_args)
         print(f'{now()} browser ready', flush=True)
         try:
-            context = browser.new_context(
-                viewport={'width': 1440, 'height': 900},
-                user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
-            )
+            context = browser.new_context(viewport={'width': 1440, 'height': 900}, service_workers='block')
+            context.route(ORIGIN, limit.guard_request)
+            context.on('response', limit.observe)
             page = context.new_page()
-            page.add_init_script("""
-                Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
-                window.navigator.chrome = { runtime: {} };
-            """)
             try:
                 page.goto('https://fin.land.naver.com/', wait_until='domcontentloaded', timeout=15000)
                 page.wait_for_timeout(1000)
             except Exception:
                 pass
             for target in manifest:
+                if limit.active():
+                    return EXIT_RATE_LIMITED
                 if args.district and args.district != target['district']:
                     continue
                 key = str(target['complex'])
@@ -302,13 +304,15 @@ def main():
                 blocked_waits = 0
                 attempt = 0
                 while attempt < 2:
+                    if limit.active():
+                        return EXIT_RATE_LIMITED
                     try:
                         rows, groups, err_msg = collect(page, target)   # err_msg = ZERO_CONFIRMED note or None
                         success = True
                         break
                     except PermissionError as error:
-                        # Naver 403/429: back off and try the same complex again (a single 429 used to
-                        # abort the whole worker, 2026-11-15). Give up only if it persists.
+                        if limit.active():
+                            return EXIT_RATE_LIMITED
                         if blocked_waits < len(BLOCK_BACKOFF_SEC):
                             wait_s = BLOCK_BACKOFF_SEC[blocked_waits]
                             blocked_waits += 1
@@ -332,6 +336,8 @@ def main():
                         print(json.dumps(dict(complex=key, error=str(error))), flush=True)
                         return 75
                     except (ValueError, RuntimeError, TimeoutError, BrowserError) as error:
+                        if limit.active():
+                            return EXIT_RATE_LIMITED
                         attempt += 1
                         if attempt == 1:
                             print(f"{now()} Retrying complex {key} ({target.get('name')}) after transient error: {error}", flush=True)
@@ -341,6 +347,8 @@ def main():
                         err_msg = str(error)
                         print(json.dumps(dict(complex=key, error=str(error))), flush=True)
                 
+                if limit.active():
+                    return EXIT_RATE_LIMITED
                 duration_sec = round(time.monotonic() - t_start, 2)
                 batch = dict(complex=key, observed=observed_utc, success=success, rows=rows,
                              expectedCount=len(rows))

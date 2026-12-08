@@ -3,7 +3,7 @@
 Task Scheduler starts this file. It
   1. writes to heartbeat.log immediately (local disk),
   2. waits until the project files in OneDrive can actually be read (up to 15 min),
-  3. waits until Naver resolves and answers (up to 10 min, network may still be coming up after wake),
+  3. waits for DNS after wake, skipping the check during a recorded source hold,
   4. runs scripts/run_daily_unattended.py with the given arguments and records its exit code.
 
 Every step is logged so a failed morning shows where it stopped.
@@ -14,7 +14,6 @@ import socket
 import subprocess
 import sys
 import time
-import urllib.request
 from datetime import datetime
 from pathlib import Path
 
@@ -35,7 +34,8 @@ def hb(msg):
 
 def wait_files():
     need = [PROJECT / 'scripts' / 'run_daily_unattended.py', PROJECT / 'scripts' / 'daily_operation.py',
-            PROJECT / 'collect_naver.py', PROJECT / 'data' / 'fixed-110-panel.json']
+            PROJECT / 'scripts' / 'naver_rate_limit.py', PROJECT / 'collect_naver.py',
+            PROJECT / 'data' / 'fixed-110-panel.json']
     t0 = time.monotonic()
     tries = 0
     while True:
@@ -62,9 +62,7 @@ def wait_network():
         tries += 1
         try:
             socket.getaddrinfo('fin.land.naver.com', 443)
-            urllib.request.urlopen(urllib.request.Request('https://fin.land.naver.com/', method='HEAD',
-                                   headers={'User-Agent': 'Mozilla/5.0'}), timeout=15)
-            hb(f'network ready after {tries} try/tries, {time.monotonic() - t0:.0f}s')
+            hb(f'DNS ready after {tries} try/tries, {time.monotonic() - t0:.0f}s')
             return True
         except Exception as e:
             if tries == 1 or tries % 6 == 0:
@@ -113,7 +111,7 @@ def keep_awake(on):
 def task_exit_code(child_code):
     # A quality hold (1) or rejected duplicate (4) is a completed decision, not
     # an infrastructure failure warranting Scheduler's whole-pipeline restart.
-    return 0 if child_code in (1, 4) else child_code
+    return 0 if child_code in (1, 4, 76) else child_code
 
 
 def main():
@@ -125,7 +123,10 @@ def main():
         notify('APT WATCH 알림 시험', '수집 중에는 이런 알림이 화면에 남습니다.', stay=True)
     if not wait_files():
         return 2
-    wait_network()
+    sys.path.insert(0, str(PROJECT / 'scripts'))
+    from naver_rate_limit import SourceLimit
+    if not SourceLimit().active():
+        wait_network()
     if check_only:
         hb('check-only: done')
         return 0
@@ -142,7 +143,7 @@ def main():
             hb(f'child pid={child.pid}')
             code = child.wait()
             hb(f'run_daily_unattended exit code {code} (0x{code & 0xffffffff:08X})')
-            if code not in (0, 1, 4):
+            if code not in (0, 1, 4, 76):
                 result = subprocess.run(cmd[:3] + ['--reconcile-exit', str(child.pid), str(code)],
                                         cwd=str(PROJECT), env=env, stdout=boot, stderr=subprocess.STDOUT,
                                         timeout=60, creationflags=subprocess.CREATE_NO_WINDOW)
@@ -155,6 +156,8 @@ def main():
         notify('APT WATCH 작업 끝', '수집·검증 작업이 끝났습니다. 공표 여부는 실행 요약에서 확인하세요.')
     elif code == 1:
         notify('APT WATCH 공표 보류', '수집 품질 기준을 충족하지 못해 새 자료를 공표하지 않았습니다. 실행 요약을 확인하세요.')
+    elif code == 76:
+        notify('APT WATCH 원천 요청 제한', '네이버 HTTP 429로 수집과 공표를 보류했습니다. 실행 요약에서 다음 요청 가능 조건을 확인하세요.')
     else:
         notify('APT WATCH 작업 오류', f'작업 오류(코드 {code})가 발생했습니다. 자동 재시도가 예정될 수 있으니 실행 로그를 확인하세요.')
     scheduled_code = task_exit_code(code)

@@ -26,8 +26,10 @@ from zoneinfo import ZoneInfo
 
 if __package__:
     from .process_control import spawn_options, stop_tree
+    from .naver_rate_limit import EXIT_RATE_LIMITED, SourceLimit
 else:
     from process_control import spawn_options, stop_tree
+    from naver_rate_limit import EXIT_RATE_LIMITED, SourceLimit
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -97,7 +99,10 @@ def merge_all_staging_atomic(worker_stores, main_store_path, recover_day=None):
                 continue
             s_batches = s_conn.execute("SELECT day, complex, observed, success FROM batches").fetchall()
             s_listings = s_conn.execute("SELECT day, complex, id, price, payload FROM listings").fetchall()
-            s_telemetry = s_conn.execute("SELECT day, complex, district, name, started_at, duration_sec, listings_count, expected_count, success, error_message FROM collection_telemetry").fetchall()
+            # A source hold can stop a worker between committing its batch and its first telemetry row.
+            s_telemetry = []
+            if s_conn.execute("SELECT 1 FROM sqlite_master WHERE name='collection_telemetry'").fetchone():
+                s_telemetry = s_conn.execute("SELECT day, complex, district, name, started_at, duration_sec, listings_count, expected_count, success, error_message FROM collection_telemetry").fetchall()
 
             if recover_day is not None:
                 # Only recover committed observations for this day. Never overwrite a
@@ -176,7 +181,8 @@ def recover_staging(day, main_store_path, staging_root=None):
         recovered.append((str(store), result[:3], [(str(p), e) for p, e in result[3]]))
     return recovered
 
-def run_worker_pool(targets, day, main_store_path, num_workers=8, timeout_per_worker=1800, resume=True):
+def run_worker_pool(targets, day, main_store_path, num_workers=8, timeout_per_worker=1800, resume=True, source_run=None):
+    limit = SourceLimit(source_run)
     start_time = time.monotonic()
     timestamp_str = datetime.now().strftime('%Y%m%d_%H%M%S')
     
@@ -209,6 +215,9 @@ def run_worker_pool(targets, day, main_store_path, num_workers=8, timeout_per_wo
     else:
         pending = targets
 
+    held = limit.active()
+    if held:
+        return EXIT_RATE_LIMITED, {'completed': len(targets) - len(pending), 'sourceLimit': held}
     if not pending:
         print("All targets for today are already collected successfully. Nothing to do.")
         return 0, {
@@ -232,6 +241,9 @@ def run_worker_pool(targets, day, main_store_path, num_workers=8, timeout_per_wo
     try:
         # Spawn worker subprocesses
         for w_idx, shard in enumerate(shards):
+            held = limit.active()
+            if held:
+                break
             shard_path = staging_dir / f'shard_w{w_idx:02d}.json'
             shard_path.write_text(json.dumps(shard, ensure_ascii=False, indent=2), encoding='utf-8')
             shard_files.append(shard_path)
@@ -249,7 +261,7 @@ def run_worker_pool(targets, day, main_store_path, num_workers=8, timeout_per_wo
                 str(ROOT / 'collect_naver.py'),
                 '--manifest', str(shard_path),
                 '--store', str(worker_store),
-                '--day', day
+                '--day', day, '--source-run', limit.run
             ]
             if resume:
                 cmd.append('--resume')
@@ -279,6 +291,11 @@ def run_worker_pool(targets, day, main_store_path, num_workers=8, timeout_per_wo
                     alive += 1
                 else:
                     completed_workers.add(w_idx)
+
+            held = held or limit.active(exit_code=EXIT_RATE_LIMITED if any(
+                p.returncode == EXIT_RATE_LIMITED for p, *_ in processes) else None)
+            if held:
+                break  # finally stops only owned trees; committed staging is merged below.
 
             # Measure live progress across all worker stores
             done_so_far = 0
@@ -429,13 +446,16 @@ def run_worker_pool(targets, day, main_store_path, num_workers=8, timeout_per_wo
         'elapsed_sec': round(total_elapsed, 2),
         'throughput_cpm': round(throughput, 2),
         'effective_sec_per_complex': round(total_elapsed / max(1, total_successful), 2),
-        'per_worker_metrics': per_worker_summary
+        'per_worker_metrics': per_worker_summary,
+        'sourceLimit': held
     }
 
     # Save summary report
     summary_file = log_dir / f'run_summary_{timestamp_str}_w{num_workers}.json'
     summary_file.write_text(json.dumps(summary_result, ensure_ascii=False, indent=2), encoding='utf-8')
 
+    if held:
+        return EXIT_RATE_LIMITED, summary_result
     return (0 if len(failed_complexes) == 0 else 1), summary_result
 
 def main():
@@ -448,6 +468,7 @@ def main():
     parser.add_argument('--day', help="Target observation date (YYYY-MM-DD)")
     parser.add_argument('--timeout', type=int, default=1800, help="Pool timeout in seconds (default: 1800)")
     parser.add_argument('--no-resume', action='store_true', help="Do not skip already collected complexes")
+    parser.add_argument('--source-run')
     parser.add_argument('--sample-limit', type=int, help="Optional sample limit for benchmarking")
     args = parser.parse_args()
 
@@ -467,7 +488,7 @@ def main():
         main_store_path=args.store,
         num_workers=args.workers,
         timeout_per_worker=args.timeout,
-        resume=not args.no_resume
+        resume=not args.no_resume, source_run=args.source_run
     )
     sys.exit(code)
 
