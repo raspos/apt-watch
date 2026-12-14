@@ -37,6 +37,22 @@ class TradeRefresh(unittest.TestCase):
             with self.assertRaises(ValueError):
                 rt.read_coverage({**meta,"coverage":bad})
 
+    def test_ledger_contract_rejects_changed_files(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/"months").mkdir()
+            path=root/"months"/"2019-01.json.gz"
+            path.write_bytes(b"approved")
+            files={path.name:rt.digest(path.read_bytes())}
+            ledger=dict(source="MOLIT-15126468",run="22",version=1,status="CHANGED",slots=100,count=3,files=files,
+                        sha256=rt.digest(json.dumps(files,separators=(",",":")).encode()))
+            meta=dict(ledger=ledger,snapshotDate="2019-01-03",coverage=[dict(count=3)])
+            self.assertEqual(rt.ledger_contract(root,meta,check_live=False),ledger)
+            path.write_bytes(b"altered")
+            with self.assertRaises(ValueError):rt.ledger_contract(root,meta,check_live=False)
+
     def test_never_retry_access_or_quota_errors(self):
         for code in (401,403,404,429):
             with patch.object(rt.urllib.request,"urlopen",side_effect=HTTPError("",code,"",{},None)) as op:

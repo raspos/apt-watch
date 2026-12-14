@@ -129,11 +129,35 @@ def read_live(name="data.json"):
         time.sleep(3)
 
 
+def ledger_contract(tracker, meta, *, check_live=True):
+    ledger = meta.get('ledger')
+    require(isinstance(ledger,dict) and ledger.get('version') == 1 and
+            ledger.get('source') == 'MOLIT-15126468' and ledger.get('slots') == 100 and
+            ledger.get('status') in ('CHANGED','BASELINE') and
+            re.fullmatch(r'\d+',str(ledger.get('run'))), "unsupported ledger")
+    require(ledger['count']==sum(x['count'] for x in meta['coverage']), "source count mismatch")
+    files = {}
+    for month in month_range(meta['snapshotDate'][:7].replace('-','')):
+        key = month[:4]+'-'+month[4:]+'.json.gz'
+        path = tracker/'months'/key
+        require(path.is_file() and not path.is_symlink(), "missing month")
+        files[key] = digest(path.read_bytes())
+    checksum = digest(json.dumps(files,sort_keys=True,separators=(',',':')).encode())
+    require(ledger['files'] == files and ledger['sha256'] == checksum, "ledger digest mismatch")
+    if check_live:
+        url = "https://records.databrew.co.kr/data/meta.json"
+        with urllib.request.urlopen(url, timeout=25) as response:
+            require(response.status==200 and response.geturl()==url and
+                    json.loads(response.read(1000000))==meta,"public tracker has not converged")
+    return ledger
+
+
 def prepare(tracker, site, source_commit, live=None):
     source = json.loads((site/"data.json").read_bytes())
     listing_day = check_site(source)
     meta = json.loads((tracker/"meta.json").read_bytes())
     coverage, months = read_coverage(meta)
+    contract = ledger_contract(tracker,meta,check_live=live is not None)
     latest = moment(meta["asOf"])
     require(re.fullmatch("[0-9a-f]{40}",source_commit), "unpinned source")
     if live is not None:
@@ -161,7 +185,8 @@ def prepare(tracker, site, source_commit, live=None):
     receipt = dict(schema=1, tradeAsOf=data["asOf"], listingsAsOf=listing_day,
                    listingCount=data["asking"]["listings"], complexes=data["asking"]["successes"],
                    raw=data["raw"], eligible=data["eligibleTrades"], districtMonths=data["districtMonths"],
-                   trackerCommit=source_commit, listingDigest=fingerprint(data), sha256=digest(payload),
+                   ledgerSha256=contract["sha256"], ledgerVersion=contract["version"],
+                   trackerRun=contract["run"], trackerCommit=source_commit, listingDigest=fingerprint(data), sha256=digest(payload),
                    checkedAt=now(), run=os.environ.get("GITHUB_RUN_ID"), commit=os.environ.get("GITHUB_SHA"))
     (site/"data.json").write_bytes(payload)
     (site/"observation.json").write_text(json.dumps(receipt,ensure_ascii=False), encoding="utf8")
@@ -194,9 +219,11 @@ if __name__=="__main__":
         if args.offline and args.site.resolve() == (ROOT/"site").resolve():
             raise ValueError("offline builds must use a throwaway output folder")
         live = None if args.offline else json.loads(read_live())
-        if (os.getenv("GITHUB_EVENT_NAME")=="schedule" and live and
-                moment(json.loads((args.tracker/"meta.json").read_bytes())["asOf"]) == moment(live["asOf"]) and
-                os.getenv("GITHUB_OUTPUT")):
+        meta = json.loads((args.tracker/"meta.json").read_bytes())
+        if (os.getenv("GITHUB_EVENT_NAME") in ("schedule","workflow_dispatch") and live and
+                moment(meta["asOf"]) == moment(live["asOf"]) and os.getenv("GITHUB_OUTPUT") and
+                json.loads(read_live("observation.json")).get('ledgerSha256')==meta["ledger"]["sha256"]):
+            ledger_contract(args.tracker,meta)
             check_site(live)
             with open(os.environ["GITHUB_OUTPUT"],"a") as out:
                 print("publish=false",file=out)
