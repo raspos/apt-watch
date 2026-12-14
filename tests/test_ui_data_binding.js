@@ -5,7 +5,19 @@ const path = require('path');
 const data = JSON.parse(fs.readFileSync(path.join(__dirname, '../site/data.json'), 'utf8'));
 
 console.log('=== TEST 1: 90-day vs 180-day vs Insufficient counts ===');
-const regions = Object.entries(data.market.regions).filter(([c]) => c !== 'all');
+// Exercise the same view selector as the deployed app. Market regions can
+// legitimately have null legacy spreads when ledger-backed district values exist.
+const assert = require('node:assert/strict');
+const source = fs.readFileSync(path.join(__dirname, '../site/app.js'),'utf8');
+const select = source.match(/function getRegionData\([^]*?\n\}/)[0];
+const view = require('node:vm').runInNewContext('(' + select + ')',{data,state:{selectedDate:null}});
+const regions = Object.keys(data.districts).map(c=>[c,view(c)]);
+assert.equal(regions.length,25);
+for (const [code,region] of regions) {
+  const fromLedger = data.market.spreadDynamics.districts[code];
+  assert.ok(fromLedger?.status && region.spread);
+  if (data.market.regions[code].spread.percent == null) assert.equal(region.spread,fromLedger);
+}
 const actualCount = regions.filter(([c, r]) => {
   const sp = r.spread || {};
   return sp.status === '실측' || (sp.actual90d && sp.actual90d.percent != null);
@@ -17,15 +29,17 @@ const longCount = regions.filter(([c, r]) => {
 const insuffCount = regions.length - actualCount - longCount;
 
 console.log(`Total: ${regions.length}, 90d: ${actualCount}, 180d: ${longCount}, Insufficient: ${insuffCount}`);
-if (actualCount !== 22 || longCount !== 2 || insuffCount !== 1) {
-  throw new Error(`Count mismatch: expected 22/2/1, got ${actualCount}/${longCount}/${insuffCount}`);
-}
+const stats = Object.values(data.market.spreadDynamics.districts);
+assert.equal(actualCount,stats.filter(r=>r.status==='실측').length);
+assert.equal(longCount,stats.filter(r=>r.status==='장기 실측 참고치').length);
+assert.equal(insuffCount,stats.filter(r=>!['실측','장기 실측 참고치'].includes(r.status)).length);
+assert.ok(actualCount>0);
 console.log('>> TEST 1 PASSED!');
 
 console.log('\n=== TEST 2: Gangnam & Seocho sample and groups verification ===');
-const gangnamSp = data.market.regions['11680'].spread;
-const seochoSp = data.market.regions['11650'].spread;
-const jongnoSp = data.market.regions['11110'].spread;
+const gangnamSp = view('11680').spread;
+const seochoSp = view('11650').spread;
+const jongnoSp = view('11110').spread;
 
 console.log('Gangnam 180d sample:', gangnamSp.longTerm180d.sample, 'groups:', gangnamSp.longTerm180d.groups);
 console.log('Seocho 180d sample:', seochoSp.longTerm180d.sample, 'groups:', seochoSp.longTerm180d.groups);
@@ -63,13 +77,13 @@ if (vitVal !== 3.2) throw new Error('Vitality calculation failed');
 console.log('>> TEST 3 PASSED!');
 
 console.log('\n=== TEST 4: Spread History coverage across all 25 districts + all ===');
-const shKeys = Object.keys(data.market.spreadHistory || {});
-console.log('Spread history keys count:', shKeys.length);
-if (shKeys.length !== 26) {
-  throw new Error(`Expected 26 spread history keys, got ${shKeys.length}`);
+const days = Object.keys(data.market.dailySnapshots);
+assert.ok(days.length && days.includes(data.market.day));
+for (const day of days) {
+  const frame = data.market.dailySnapshots[day];
+  assert.deepEqual(Object.keys(frame).sort(),['all', ...Object.keys(data.districts)].sort());
+  for (const [code, spread] of Object.entries(frame)) {
+    if(day !== data.market.day && spread) assert.equal(view(code,day).spread,spread);
+  }
 }
-for (const k of ['11680', '11650', '11110', 'all']) {
-  if (!shKeys.includes(k)) throw new Error(`Missing spread history for ${k}`);
-  console.log(`Key ${k} has ${data.market.spreadHistory[k].length} point(s)`);
-}
-console.log('>> TEST 4 PASSED!');
+console.log('>> TEST 4 PASSED!', days.length, 'observed days');

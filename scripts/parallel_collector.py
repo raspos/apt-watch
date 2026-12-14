@@ -183,6 +183,16 @@ def recover_staging(day, main_store_path, staging_root=None):
 
 def run_worker_pool(targets, day, main_store_path, num_workers=8, timeout_per_worker=1800, resume=True, source_run=None):
     limit = SourceLimit(source_run)
+    held = limit.active()
+    if held:
+        return EXIT_RATE_LIMITED, {'completed': 0, 'sourceLimit': held}
+    with limit.collection_slot(pool=True) as acquired:
+        if not acquired:
+            return 4, {'status': 'ALREADY_RUNNING'}
+        return _run_locked(limit, targets, day, main_store_path, num_workers, timeout_per_worker, resume)
+
+
+def _run_locked(limit, targets, day, main_store_path, num_workers, timeout_per_worker, resume):
     start_time = time.monotonic()
     timestamp_str = datetime.now().strftime('%Y%m%d_%H%M%S')
     
@@ -264,7 +274,7 @@ def run_worker_pool(targets, day, main_store_path, num_workers=8, timeout_per_wo
                 str(ROOT / 'collect_naver.py'),
                 '--manifest', str(shard_path),
                 '--store', str(worker_store),
-                '--day', day, '--source-run', limit.run
+                '--day', day, '--source-run', limit.run, '--pool-worker'
             ]
             if resume:
                 cmd.append('--resume')
@@ -450,7 +460,8 @@ def run_worker_pool(targets, day, main_store_path, num_workers=8, timeout_per_wo
         'throughput_cpm': round(throughput, 2),
         'effective_sec_per_complex': round(total_elapsed / max(1, total_successful), 2),
         'per_worker_metrics': per_worker_summary,
-        'sourceLimit': held
+        'sourceLimit': held,
+        'originRequestCounts': limit.counts()
     }
 
     # Save summary report

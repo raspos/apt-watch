@@ -1,4 +1,5 @@
 import io
+import os
 import json
 import sqlite3
 import subprocess
@@ -39,6 +40,90 @@ class NaverLimitTest(unittest.TestCase):
             db.execute('INSERT INTO listings VALUES (?,?,?,?,?)',
                        (self.day, '0', 'original', 10000, '{"exclusive_area_m2": 42}'))
             db.commit()
+
+    def test_legacy_rows_distinct_runs_require_review_across_days_and_keep_history(self):
+        when = datetime.now(timezone.utc) - timedelta(days=3)
+        self.limit.record('5', when)
+        self.limit.record('5', when)
+        other = SourceLimit('second', self.limit.path)
+        self.assertIsNone(other.active())
+        other.record(None, when + timedelta(hours=1))
+        future = SourceLimit('later', self.limit.path)
+        held = future.active(datetime.now(timezone.utc) + timedelta(days=365))
+        self.assertTrue(held['manualResumeRequired'])
+        self.assertEqual(held['limitedRuns'], 2)
+        self.assertIsNone(held['nextEligibleAt'])
+        self.assertIsNotNone(held['retryNotBefore'])
+        with self.assertRaises(ValueError):
+            future.resume()
+        with self.limit.collection_slot() as owner:
+            self.assertTrue(owner)
+            with self.assertRaises(BlockingIOError):
+                future.resume(confirmed=True)
+        future.resume(confirmed=True)
+        self.assertIsNone(future.active())
+        self.assertTrue(future.recovering())
+        self.assertTrue(other.active())  # a held old worker cannot restart
+        with closing(sqlite3.connect(self.limit.path)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM limits").fetchone()[0], 3)
+            self.assertEqual(db.execute("SELECT throughRow,sourcePermission FROM resumptions").fetchall(), [(3, 1)])
+        with self.assertRaises(ValueError):
+            future.resume(confirmed=True)
+        future.record("0")
+        self.assertTrue(SourceLimit('after', self.limit.path).active()['manualResumeRequired'])
+
+    def test_no_permission_can_shorten_retry_after_or_activate_network(self):
+        self.limit.record('1200')
+        SourceLimit('child', self.limit.path).record('3')
+        future = SourceLimit('later', self.limit.path)
+        with self.assertRaises(ValueError):
+            future.resume(confirmed=True)
+        self.assertEqual(future.active()['retryAfter'], '1200')
+        with (patch('sys.argv', ['collect_naver', '--manifest', str(self.manifest), '--day', self.day]),
+             patch.object(collector, 'SourceLimit', return_value=future),
+             patch.object(pool, 'SourceLimit', return_value=future),
+             patch('playwright.sync_api.sync_playwright') as driver,
+             patch.object(pool.subprocess, 'Popen') as spawn):
+            self.assertEqual(collector.main(), EXIT_RATE_LIMITED)
+            self.assertEqual(pool.run_worker_pool(self.targets, self.day, self.history)[0], EXIT_RATE_LIMITED)
+            driver.assert_not_called()
+            spawn.assert_not_called()
+
+    def test_slot_blocks_parallel_leaders_and_detached_children(self):
+        peer = SourceLimit('other', self.limit.path)
+        with self.limit.collection_slot(pool=True) as owner:
+            self.assertTrue(owner)
+            with peer.collection_slot() as acquired:
+                self.assertFalse(acquired)
+            with patch('scripts.naver_rate_limit.os.getppid', return_value=os.getpid()):
+                with peer.collection_slot(child=True) as acquired:
+                    self.assertFalse(acquired)
+                with self.limit.collection_slot(child=True) as acquired:
+                    self.assertTrue(acquired)
+        with self.limit.collection_slot(child=True) as acquired:
+            self.assertFalse(acquired)
+        with peer.collection_slot() as acquired:
+            self.assertTrue(acquired)
+
+    def test_request_counts_distinguish_issued_blocked_and_responses_without_raw_urls(self):
+        request = Mock(method='GET', resource_type='xhr')
+        route = Mock(request=request)
+        url = 'https://fin.land.naver.com/private?secret=never-store'
+        self.limit.guard_request(route)
+        route.continue_.assert_called_once()
+        self.limit.observe(Mock(request=request, url=url, status=200))
+        self.limit.observe(Mock(request=request, url='https://elsewhere.invalid/', status=429))
+        self.assertIsNone(self.limit.active())
+        self.limit.observe(Mock(request=request, url=url, status=429, headers={'retry-after':'60'}))
+        self.limit.guard_request(route)
+        route.abort.assert_called_once()
+        self.limit.flush_counts()
+        self.limit.flush_counts()
+        rows = self.limit.counts()
+        self.assertEqual({x['event']:x['total'] for x in rows},
+                         {'allowed':1, 'response2xx':1, 'response429':1, 'blocked':1})
+        self.assertTrue(all(x['kind']=='xhr' and x['method']=='GET' for x in rows))
+        self.assertNotIn(b'never-store', self.limit.path.read_bytes())
 
     def test_server_date_seconds_and_shared_deadlines(self):
         at = datetime(2026, 12, 8, 0, tzinfo=timezone.utc)

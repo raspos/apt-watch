@@ -1,14 +1,15 @@
 name: Deploy to GitHub Pages
-
 on:
   push:
     branches: [main]
-    paths:
-      - 'site/**'
-      - '.github/workflows/deploy.yml'
+    paths: ['site/**', '.github/workflows/deploy.yml', 'scripts/refresh_trades.py']
   workflow_dispatch:
+  schedule:
+    # 10:37 KST. This consumes an existing public export. No listing jobs.
+    - cron: '37 1 * * *'
 
 permissions:
+  actions: read
   contents: read
   pages: write
   id-token: write
@@ -19,25 +20,51 @@ concurrency:
 
 jobs:
   deploy:
+    if: github.ref == 'refs/heads/main'
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url || steps.retry-deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/checkout@v4
+        with:
+          repository: raspos/seoul-apartment-tracker
+          ref: main
+          persist-credentials: false
+          path: tracker-export
+          sparse-checkout: |
+            data/months
+      - name: Validate source and preserve the last published listing bundle
+        id: prepare
+        run: |
+          python -m unittest discover -s tests -p 'test_refresh_trades.py' -v
+          python scripts/refresh_trades.py --tracker tracker-export/data --ref "$(git -C tracker-export rev-parse HEAD)"
+          node --check site/app.js
       - uses: actions/configure-pages@v5
+        if: steps.prepare.outputs.publish != 'false'
       - uses: actions/upload-pages-artifact@v3
+        if: steps.prepare.outputs.publish != 'false'
         with:
           path: site
+      - name: Check Pages artifact
+        if: steps.prepare.outputs.publish != 'false'
+        run: |
+          test -s site/data.json && test -s site/observation.json
+          test -s site/index.html && test -s site/databrew-analytics.js
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '[.artifacts[] | select(.name=="github-pages" and .expired==false and .size_in_bytes>0)] | length' | grep -x 1
+        env:
+          GH_TOKEN: ${{ github.token }}
       - name: Deploy to GitHub Pages
+        if: steps.prepare.outputs.publish != 'false'
         id: deployment
         uses: actions/deploy-pages@v4
-        continue-on-error: true
-      - name: Retry deployment on transient lock or conflict
-        if: steps.deployment.outcome == 'failure'
-        id: retry-deployment
-        uses: actions/deploy-pages@v4
-        with:
-          timeout: 600000
-          error_count: 10
-          reporting_interval: 5000
+      - name: Verify public receipt and SHA-256
+        if: steps.prepare.outputs.publish != 'false'
+        run: python scripts/refresh_trades.py --verify

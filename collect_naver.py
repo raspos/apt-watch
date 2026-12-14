@@ -239,6 +239,7 @@ def main():
     parser.add_argument('--day', default=now()[:10], help='Observation day (YYYY-MM-DD)')
     parser.add_argument('--resume', action='store_true', help='Skip complexes already successfully collected on the target day')
     parser.add_argument('--source-run')
+    parser.add_argument('--pool-worker', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
     manifest = json.loads(args.manifest.read_text(encoding='utf-8-sig'))
     if args.write_roster:
@@ -247,8 +248,7 @@ def main():
         print(json.dumps(dict(tradeComplexes=len(roster), mapped=len(manifest),
                               districts=len({row['district'] for row in roster}))))
         return
-    from playwright.sync_api import Error as BrowserError, sync_playwright
-    from datetime import datetime, timezone
+    from datetime import datetime
     from zoneinfo import ZoneInfo
 
     day = args.day
@@ -258,6 +258,22 @@ def main():
     limit = SourceLimit(args.source_run)
     if limit.active():
         return EXIT_RATE_LIMITED
+
+    with limit.collection_slot(child=args.pool_worker) as acquired:
+        if not acquired:
+            print('A Naver collector is already active or the worker is detached.', flush=True)
+            return 4
+        if limit.active():
+            return EXIT_RATE_LIMITED
+        try:
+            return _run_browser(limit, args, manifest, day)
+        finally:
+            limit.flush_counts()
+
+
+def _run_browser(limit, args, manifest, day):
+    from datetime import datetime, timezone
+    from playwright.sync_api import Error as BrowserError, sync_playwright
 
     print(f'{now()} starting Playwright driver for day {day}', flush=True)
     with store(args.store) as db, sync_playwright() as playwright:

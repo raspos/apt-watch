@@ -177,7 +177,8 @@ def check_pages_deploy(sha, wait_sec=900, poll=30):
         try:
             with urllib.request.urlopen(f'{REPO_API}?head_sha={sha}&per_page=5', timeout=20) as r:
                 runs = json.load(r).get('workflow_runs', [])
-            runs = [x for x in runs if 'Pages' in (x.get('name') or '')] or runs
+            runs = [x for x in runs if x.get("path") == ".github/workflows/deploy.yml"
+                    and x.get("event") == "push" and x.get("head_sha") == sha]
             if runs and runs[0].get('status') == 'completed':
                 return 'DONE' if runs[0].get('conclusion') == 'success' else 'FAILED'
         except Exception:

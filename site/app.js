@@ -2,6 +2,10 @@
 const get = id => document.getElementById(id);
 const nf = n => Number(n).toLocaleString('ko-KR');
 let data;
+function listingsBehind() {
+  const day = data?.market?.day;
+  return day && (day < fmtDate(data.asOf) || day < fmtDate(new Date(Date.now() - 36 * 3600000)));
+}
 const state = {metric: 'price', range: 0, selectedDate: null};
 const mapState = {mode: 'spread', selectedCode: '11680', spreadChangePeriod: '1d'};
 
@@ -711,7 +715,7 @@ function renderNegoHero() {
   const asof = n.asOf || fmtDate(data.asking?.lastSuccess) || fmtDate(data.market?.day);
 
   const badgeEl = get('negoStatusBadge');
-  if (badgeEl) badgeEl.textContent = n.statusLabel || '실측 네고 압력 · 90일 실거래 기준';
+  if (badgeEl) badgeEl.textContent = listingsBehind() ? '호가 관측 보류 · 마지막 검증값' : n.statusLabel || '실측 네고 압력 · 90일 실거래 기준';
 
   const asofEl = get('negoAsof');
   if (asofEl) asofEl.textContent = n.observationNote ? `${asof} · ${n.observationNote}` : asof;
@@ -1352,7 +1356,8 @@ fetch('./data.json').then(r => { if (!r.ok) throw Error(); return r.json(); }).t
   const a = data.asking || {};
   get('meta').replaceChildren(...[
     ['실거래 갱신', `${fmtDateTime(data.asOf)} KST`],
-    ['관측 표본', a.lastSuccess ? `${fmtDate(a.lastSuccess)} · ${nf(a.successes)}개 단지 · 매물 ${nf(a.listings)}건` : '자료 없음']
+    ['호가 표본', a.lastSuccess ? `${fmtDate(a.lastSuccess)} · ${nf(a.successes)}개 단지 · 매물 ${nf(a.listings)}건` : '자료 없음'],
+    ...(listingsBehind() ? [['가격괴리·호가조정·거래활력', '호가 갱신 보류 · 마지막 관측값 유지']] : [])
   ].map(([k, v]) => { const s = document.createElement('span'), b = document.createElement('b'); s.append(k + ' '); b.textContent = v; s.append(b); return s; }));
   initDateSelect();
   renderMarket();
