@@ -84,6 +84,22 @@ class SourceLimit:
                                 'eligibilityBasis': basis}
         return unknown
 
+    def recovering(self, now=None):
+        """Reduce concurrent starts for one daily cycle after a previous 429 expires.
+
+        This only limits fan-out. active() still guards the pool, each worker,
+        and each request, including later deadlines and holds without a deadline.
+        """
+        if not self.path.exists():
+            return False
+        now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        with closing(sqlite3.connect(self.path.as_uri() + '?mode=ro', uri=True, timeout=15)) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='limits'").fetchone():
+                return False
+            return db.execute("""SELECT 1 FROM limits
+                WHERE run<>? AND nextEligibleAt>? AND nextEligibleAt<=? LIMIT 1""",
+                (self.run, (now - timedelta(days=1)).isoformat(), now.isoformat())).fetchone() is not None
+
     def observe(self, response):
         if response.status == 429 and ORIGIN.match(response.url):
             try:

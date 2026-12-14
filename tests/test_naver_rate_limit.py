@@ -108,6 +108,44 @@ class NaverLimitTest(unittest.TestCase):
             self.assertEqual(db.execute('SELECT complex,success FROM batches ORDER BY complex').fetchall(),
                              [('0', 1), ('1', 1)])
 
+    def test_next_daily_cycle_limits_parallelism_only_after_deadline(self):
+        at = datetime(2026, 12, 14, 0, tzinfo=timezone.utc)
+        self.limit.record(None, at)
+        next_run = SourceLimit('next', self.limit.path)
+        deadline = at + timedelta(hours=21)
+        self.assertTrue(next_run.active(deadline - timedelta(seconds=1)))
+        self.assertFalse(next_run.recovering(deadline - timedelta(seconds=1)))
+        self.assertIsNone(next_run.active(deadline))
+        self.assertTrue(next_run.recovering(deadline))
+        self.assertTrue(next_run.recovering(at + timedelta(days=1)))
+        self.assertFalse(next_run.recovering(deadline + timedelta(days=1)))
+        self.assertTrue(self.limit.active(deadline + timedelta(days=1)))
+
+    def test_expired_hold_starts_one_staged_worker_and_stops_on_renewed_limit(self):
+        previous = SourceLimit('previous', self.limit.path)
+        previous.record('60', datetime.now(timezone.utc) - timedelta(hours=1))
+        def spawn(cmd, **kwargs):
+            shard = json.loads(Path(cmd[cmd.index('--manifest') + 1]).read_text(encoding='utf-8'))
+            self.assertEqual(sorted(str(row['complex']) for row in shard), ['1', '2'])
+            store = Path(cmd[cmd.index('--store') + 1])
+            self.assertNotEqual(store, self.history)
+            with closing(sqlite3.connect(store)) as db:
+                pool.ensure_tables(db)
+                db.commit()
+            self.limit.record('120')
+            child = Mock(pid=10, returncode=EXIT_RATE_LIMITED)
+            child.poll.return_value = EXIT_RATE_LIMITED
+            return child
+        with patch.object(pool, 'ROOT', self.root), patch.object(pool, 'SourceLimit', return_value=self.limit), \
+             patch.object(pool.subprocess, 'Popen', side_effect=spawn) as start, patch.object(pool, 'stop_tree'):
+            code, result = pool.run_worker_pool(self.targets[:3], self.day, self.history, num_workers=2)
+            self.assertEqual(code, EXIT_RATE_LIMITED)
+            self.assertEqual(result['sourceLimit']['retryAfter'], '120')
+            self.assertEqual(start.call_count, 1)
+            code, _ = pool.run_worker_pool(self.targets[:3], self.day, self.history, num_workers=2)
+            self.assertEqual(code, EXIT_RATE_LIMITED)
+            self.assertEqual(start.call_count, 1)
+
     def test_pool_stops_its_peer_merges_committed_rows_and_returns_hold(self):
         children = []
 

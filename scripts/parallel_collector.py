@@ -228,6 +228,9 @@ def run_worker_pool(targets, day, main_store_path, num_workers=8, timeout_per_wo
             'per_worker_metrics': []
         }
 
+    if num_workers > 1 and limit.recovering():
+        print(f"[Source recovery] 429 hold expired within 24 hours. Using one staged worker instead of {num_workers}.")
+        num_workers = 1
     actual_workers = min(num_workers, len(pending))
     shards = partition_manifest(pending, actual_workers)
     print(f"Partitioned {len(pending):,} complexes across {len(shards)} workers.")

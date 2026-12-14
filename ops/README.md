@@ -66,6 +66,12 @@ The unattended summary records SOURCE_RATE_LIMITED and child code 76. The launch
 maps it to Scheduler code 0 to avoid whole-run retries. The existing 95% publication
 gate still applies, and a source-limited run withholds publication.
 
+The 06:00 KST fallback is an eligibility floor. The Windows task sets the actual start time.
+For 24 hours after a previous hold expires, the pool uses one staged worker to avoid a
+simultaneous browser restart. No extra run is scheduled. Another 429 stops the run and
+renews the hold. The original worker count applies outside this window. A single worker
+can still receive a 429. Recovery requires actual source and publication checks.
+
 Article readiness waits up to sixty seconds within that same attempt budget. A temporary
 `매물 0개 / 로딩중` placeholder is not a confirmed empty result; incomplete sale cards
 also fail the attempt rather than being labeled as zero sale listings.
